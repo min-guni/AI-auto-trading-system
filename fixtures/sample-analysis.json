@@ -1,0 +1,9 @@
+{
+  "summary": "삼성전자가 반도체 공급계약 체결을 공시했다.",
+  "scope": "STOCK",
+  "signals": [{
+    "symbol": "005930", "direct": true, "direction": "POSITIVE", "strength": 100, "confidence": 80,
+    "quote": "삼성전자는 3년간 2조 원 규모의 반도체 공급계약을 체결했다고 공시했다.",
+    "reason": "새 공급계약으로 향후 매출이 늘어날 수 있다.", "uncertainty": "계약 마진은 제시되지 않았다."
+  }]
+}

@@ -1,0 +1,179 @@
+import { DatabaseSync } from 'node:sqlite';
+import { randomUUID } from 'node:crypto';
+import { digest } from '../news/feed.js';
+import { sameReport } from '../news/cluster.js';
+import { aggregate } from '../engines/analysis/score.js';
+
+const day = 86400000;
+export class NewsStore {
+  constructor(path) {
+    this.db = new DatabaseSync(path);
+    this.db.exec(`
+      PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;
+      CREATE TABLE IF NOT EXISTS feeds(url TEXT PRIMARY KEY, etag TEXT, modified TEXT, revision INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY, version INTEGER NOT NULL, created INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS articles(id INTEGER PRIMARY KEY, event INTEGER NOT NULL REFERENCES events,
+        url TEXT NOT NULL UNIQUE, last_hash TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS identities(key TEXT PRIMARY KEY, article INTEGER NOT NULL REFERENCES articles);
+      CREATE TABLE IF NOT EXISTS sources(feed TEXT, article INTEGER REFERENCES articles, PRIMARY KEY(feed,article));
+      CREATE TABLE IF NOT EXISTS seen(article INTEGER REFERENCES articles, hash TEXT, PRIMARY KEY(article,hash));
+      CREATE TABLE IF NOT EXISTS source_changes(article INTEGER REFERENCES articles, hash TEXT, content TEXT, PRIMARY KEY(article,hash));
+      CREATE TABLE IF NOT EXISTS inputs(event INTEGER, version INTEGER, kind TEXT, text TEXT, status TEXT,
+        PRIMARY KEY(event,version), FOREIGN KEY(event,version) REFERENCES versions(event,version));
+      CREATE TABLE IF NOT EXISTS conflicts(feed TEXT, guid TEXT, url TEXT, UNIQUE(feed,guid,url));
+      CREATE TABLE IF NOT EXISTS versions(event INTEGER REFERENCES events, version INTEGER, title TEXT NOT NULL,
+        text TEXT NOT NULL, kind TEXT NOT NULL, url TEXT NOT NULL, published INTEGER, signature TEXT NOT NULL,
+        state TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, ready INTEGER NOT NULL DEFAULT 0,
+        owner TEXT, lease INTEGER, analysis TEXT, error TEXT, PRIMARY KEY(event,version));
+      CREATE INDEX IF NOT EXISTS by_created ON events(created);
+    `);
+  }
+  close() { this.db.close(); }
+  transaction(work) {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const value = work();
+      this.db.exec('COMMIT');
+      return value;
+    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+  }
+  checkpoint(url) { return this.db.prepare('SELECT * FROM feeds WHERE url=?').get(url); }
+  ingest(feed, items, validators, revision, now) {
+    return this.transaction(() => {
+      if ((this.checkpoint(feed.url)?.revision ?? 0) !== revision) return { superseded: true, articles: 0 };
+      let articles = 0;
+      for (const item of items) articles += this.register(feed, item, now);
+      this.db.prepare('INSERT OR REPLACE INTO feeds VALUES(?,?,?,?)')
+        .run(feed.url, validators.etag, validators.modified, revision + 1);
+      return { articles };
+    });
+  }
+  register(feed, item, now) {
+    const db = this.db;
+    const keys = ['url:' + item.url];
+    if (item.guid) keys.push(JSON.stringify([feed.publisher, item.guid]));
+    const ids = new Set(keys.map(key => db.prepare('SELECT article FROM identities WHERE key=?').get(key)?.article)
+      .filter(id => id !== undefined));
+    if (ids.size > 1) {
+      db.prepare('INSERT OR IGNORE INTO conflicts VALUES(?,?,?)').run(feed.url, item.guid, item.url);
+      return 0;
+    }
+    const signature = digest(JSON.stringify([item.title, item.text]));
+    const hash = digest(JSON.stringify([signature, item.published, item.kind]));
+    let article = [...ids][0];
+    let event, version;
+    if (article !== undefined) {
+      event = db.prepare('SELECT event FROM articles WHERE id=?').get(article).event;
+    } else {
+      // Historical versions identify late reprints of material already corrected.
+      const candidates = item.text ? db.prepare(`SELECT e.id,v.title,v.text FROM events e JOIN versions v ON v.event=e.id
+        WHERE e.created>? AND v.text=? ORDER BY e.id,v.version DESC`).all(now-3*day,item.text) : [];
+      const match = candidates.find(candidate => sameReport(candidate,item));
+      event = match?.id ?? Number(db.prepare('INSERT INTO events(version,created) VALUES(0,?)').run(now).lastInsertRowid);
+      article = Number(db.prepare('INSERT INTO articles(event,url,last_hash) VALUES(?,?,?)').run(event,item.url,hash).lastInsertRowid);
+      if (match) db.prepare('INSERT INTO seen VALUES(?,?)').run(article, hash);
+    }
+    for (const key of keys) db.prepare('INSERT OR IGNORE INTO identities VALUES(?,?)').run(key,article);
+    db.prepare('INSERT OR IGNORE INTO sources VALUES(?,?)').run(feed.url,article);
+    if (!db.prepare('INSERT OR IGNORE INTO seen VALUES(?,?)').run(article, hash).changes) return 0;
+    const representative = db.prepare('SELECT MIN(id) AS id FROM articles WHERE event=?').get(event).id;
+    if (article !== representative) {
+      db.prepare('INSERT INTO source_changes VALUES(?,?,?)').run(article,hash,JSON.stringify(item));
+      // A syndicated source can flag a correction for review, but cannot replace the representative.
+      if (/정정|바로잡/.test(item.title)) {
+        db.prepare("UPDATE versions SET state='NEEDS_REVIEW',owner=NULL,lease=NULL WHERE event=? AND version=(SELECT version FROM events WHERE id=?)")
+          .run(event,event);
+      }
+      return 0;
+    }
+    const current = db.prepare(`SELECT v.* FROM events e JOIN versions v ON e.id=v.event AND e.version=v.version
+      WHERE e.id=?`).get(event);
+    // A publisher re-stamping identical content does not restart its 24-hour signal window.
+    if (current?.signature === signature && current.kind === item.kind && current.published !== null) return 0;
+    db.prepare("UPDATE versions SET state='SUPERSEDED' WHERE event=? AND state IN ('PENDING','RETRY_WAIT','BLOCKED')")
+      .run(event);
+    version = db.prepare('UPDATE events SET version=version+1 WHERE id=? RETURNING version').get(event).version;
+    db.prepare('UPDATE articles SET last_hash=? WHERE id=?').run(hash,article);
+    const canReadBody = feed.articleHosts?.includes(new URL(item.url).hostname);
+    const state = (item.text || canReadBody) && item.published !== null ? 'PENDING' : 'READ_ONLY';
+    db.prepare(`INSERT INTO versions(event,version,title,text,kind,url,published,signature,state)
+      VALUES(?,?,?,?,?,?,?,?,?)`).run(event,version,item.title,item.text,item.kind,item.url,item.published,signature,state);
+    return 1;
+  }
+  claim(now) {
+    return this.transaction(() => {
+      this.db.prepare("UPDATE versions SET state='DEAD',error='LEASE_EXHAUSTED',owner=NULL,lease=NULL WHERE state='RUNNING' AND lease<=? AND attempts>=3")
+        .run(now);
+      this.db.prepare("UPDATE versions SET state='EXPIRED' WHERE state IN ('PENDING','RETRY_WAIT','BLOCKED') AND published<=?")
+        .run(now-day);
+      const active = this.db.prepare("SELECT 1 FROM versions WHERE state='RUNNING' AND lease>? LIMIT 1").get(now);
+      if (active) return;
+      const job = this.db.prepare(`SELECT v.* FROM versions v JOIN events e ON v.event=e.id AND v.version=e.version
+        WHERE v.published>? AND v.published<=? AND
+        ((v.state IN ('PENDING','RETRY_WAIT') AND v.ready<=?) OR (v.state='RUNNING' AND v.lease<=?))
+        ORDER BY v.published DESC,v.event LIMIT 1`).get(now-day,now,now,now);
+      if (!job) return;
+      job.owner = randomUUID();
+      this.db.prepare("UPDATE versions SET state='RUNNING',owner=?,lease=?,attempts=attempts+1 WHERE event=? AND version=?")
+        .run(job.owner,now+180000,job.event,job.version);
+      return job;
+    });
+  }
+  sourceUrls(url) {
+    return this.db.prepare("SELECT feed FROM sources JOIN identities ON identities.article=sources.article WHERE key=?")
+      .all('url:'+url).map(row=>row.feed);
+  }
+  savedInput(job) {
+    return this.db.prepare('SELECT kind,text,status FROM inputs WHERE event=? AND version=?').get(job.event,job.version);
+  }
+  saveInput(job, input, now) {
+    return this.transaction(() => {
+      const valid = this.db.prepare("SELECT 1 FROM versions WHERE event=? AND version=? AND state='RUNNING' AND owner=? AND lease>?")
+        .get(job.event,job.version,job.owner,now);
+      if (!valid) throw new Error('LEASE_LOST');
+      this.db.prepare('INSERT OR IGNORE INTO inputs VALUES(?,?,?,?,?)')
+        .run(job.event,job.version,input.kind,input.text,input.status);
+      return this.savedInput(job);
+    });
+  }
+  finish(job, analysis, failure, now) {
+    return this.transaction(() => {
+      const row = this.db.prepare(`SELECT e.version AS current,v.attempts FROM versions v JOIN events e ON e.id=v.event
+        WHERE v.event=? AND v.version=? AND v.owner=? AND v.lease>? AND v.state='RUNNING'`)
+        .get(job.event,job.version,job.owner,now);
+      if (!row) return 'LEASE_LOST';
+      let state = 'DONE';
+      if (row.current !== job.version) state = 'SUPERSEDED';
+      else if (analysis?.scope === 'TITLE_ONLY') state = 'READ_ONLY';
+      else if (failure) state = failure.blocked ? 'BLOCKED' : row.attempts >= 3 ? 'DEAD' : 'RETRY_WAIT';
+      const ready = now + 30000 * 2 ** Math.min(row.attempts - 1, 2) + Math.floor(Math.random()*1000);
+      this.db.prepare('UPDATE versions SET state=?,analysis=?,error=?,owner=NULL,lease=NULL,ready=? WHERE event=? AND version=?')
+        .run(state,analysis ? JSON.stringify(analysis) : null,failure?.message ?? null,ready,job.event,job.version);
+      return state;
+    });
+  }
+  scores(now, stocks) {
+    const rows = this.db.prepare(`SELECT v.*, COALESCE(i.kind,v.kind) AS input_kind FROM events e
+      JOIN versions v ON v.event=e.id AND v.version=e.version LEFT JOIN inputs i ON i.event=v.event AND i.version=v.version
+      WHERE v.state='DONE' AND v.published>? AND v.published<=? ORDER BY v.event`).all(now-day,now);
+    const dictionary = stocks && digest(JSON.stringify(stocks));
+    return aggregate(rows.map(row => ({ ...row, kind:row.input_kind, analysis: JSON.parse(row.analysis) })).filter(row => !dictionary || row.analysis.dictionary === dictionary));
+  }
+  history() {
+    return this.db.prepare('SELECT v.event,v.version,v.title,v.url,v.published,COALESCE(i.kind,v.kind) AS kind,v.state,v.error,v.analysis FROM versions v LEFT JOIN inputs i ON v.event=i.event AND v.version=i.version ORDER BY v.event DESC,v.version DESC')
+      .all().map(row => ({ ...row, analysis: JSON.parse(row.analysis) }));
+  }
+  reanalyze(event) {
+    return this.transaction(() => {
+      const updated = this.db.prepare('UPDATE events SET version=version+1 WHERE id=? RETURNING version').get(event);
+      if (!updated) throw new Error('UNKNOWN_EVENT');
+      this.db.prepare(`INSERT INTO versions(event,version,title,text,kind,url,published,signature,state)
+        SELECT event,?,title,text,kind,url,published,signature,'PENDING' FROM versions WHERE event=? AND version=?`)
+        .run(updated.version,event,updated.version-1);
+      return updated.version;
+    });
+  }
+  unblock() {
+    return this.db.prepare("UPDATE versions SET state='PENDING',attempts=0,ready=0 WHERE state='BLOCKED'").run().changes;
+  }
+}
