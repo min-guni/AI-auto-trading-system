@@ -63,3 +63,40 @@ npm run preview -- scores.json account-and-marks.json 005930
 | `projected.cashWon`, `projected.heldShares` | 표시 가격으로 이번 수량을 거래했을 때의 예상 현금과 대상 종목 잔여 수량 |
 | `limits`, `budget`, `bindingLimits` | 정책값, 매수 시 한도별 가용 금액, 이번 수량을 결정한 제약 |
 | `equityWon`, `valuationReason`, `unvalued` | 총자산, 미산출 사유, 시세가 없거나 유효 시간을 벗어난 보유 종목 |
+
+## 모의 매매
+
+같은 SQLite에 주문, 접수번호, 누적 체결, 현금·수량, 종목별 잔여 원가·누적 실현손익, 상태 이력을 저장한다. 최초 잔고는 1,000만 원이다. 현재 주문 어댑터는 유효한 원화 지정가 주문을 지정 가격으로 전량 모의 체결한다. 수수료와 세금은 0원이다. 주문 가능 금액·수량은 미완료 주문의 잔여 예약분을 제외해 계산한다. 매매의 원장은 SQLite이며 `PAPER_ACCOUNT` 파일은 미리보기 전용이다.
+
+```sh
+npm run trade -- submit my-buy-001 005930 BUY 15 80000
+npm run trade -- receipt my-buy-001
+npm run trade -- account
+npm run trade -- orders
+npm run trade -- resume
+```
+
+수동 주문은 인자로 지정한 가격을 사용한다. 예시의 첫 명령은 현재 모의 계좌에 기록된다. 같은 ID·같은 입력으로 다시 실행하면 기존 결과가 반환된다. 새로운 주문에는 새로운 ID를 사용한다.
+
+자동 모의 매매는 두 터미널에서 실행한다. 첫 번째가 실제 RSS·Codex 점수를 갱신하고, 두 번째가 미완료 주문을 복구한 뒤 최신 점수·토스 정규장 일정·현재가로 수량을 계산한다.
+
+```sh
+npm run news -- watch 10
+npm run trade -- watch
+```
+
+`trade run`은 한 번 실행한다. `trade watch`는 각 회차가 끝나면 15초 뒤 다시 실행한다. 같은 종목의 같은 유효 신호 목록은 한 번만 주문한다. 신호 목록이 바뀌면 새 잔고와 시세로 재산정한다. 매수 시 대상과 모든 보유 종목이 한 응답에 들어와야 한다. 프로세스를 다시 시작할 때 같은 DB 경로를 사용한다.
+
+### 접수와 체결 결과
+
+`OrderEngine(store, broker)`에서 어댑터를 주입한다. 기본값은 `src/adapters/paper-broker.js`의 `paperBroker`다. 아래 세 메서드는 주문과 `{signal}`을 받는다. 외부 대기 시간은 호출당 12초다.
+
+| 메서드 | 책임 |
+|---|---|
+| `submit(order)` | 영속화한 `order.id`를 고객 주문 ID로 보내고 `{orderId}`를 반환한다. 확정 거절이면 `{status:'REJECTED',reason}`을 반환한다. |
+| `recover(order)` | 접수 응답 유실 또는 프로세스 종료 후 **같은 고객 주문 ID**의 접수를 대조한다. 원주문 확인 또는 공급자가 보장하는 멱등 재전송으로 접수번호를 복구한다. 결과가 불명확하면 오류를 반환해 복구 대기를 유지한다. |
+| `report(order)` | 저장된 `remote_id`로 누적 체결 결과 `{orderId,status,shares,won}`을 반환한다. 수량과 원화 대금은 정수 문자열이며 상태는 OPEN, PARTIAL, FILLED, CANCELLED, REJECTED 중 하나다. |
+
+접수 전 READY, 접수 호출 직전 SUBMITTING, 접수번호 저장 후 OPEN으로 전이한다. OPEN·PARTIAL 주문은 체결 조회부터 이어간다. 미확정 오류는 재시도 시각과 함께 기록하고, 연속 실패 시 대기를 최대 60초까지 늘린다. 비정상 종료로 남은 작업 소유권은 30초 후 회수된다. 체결 증가분·잔고·원가·손익·영수증을 한 SQLite 트랜잭션에서 반영한다. 체결 조회가 반복되어도 같은 누적 체결에는 추가 회계 처리가 발생하지 않는다.
+
+토스 실거래 어댑터는 고객 주문 ID와 계좌를 고정하고 주문 생성 응답의 서버 주문 ID를 보관해야 한다. 체결 내역을 엔진의 누적 수량·대금으로 변환하고, 재시작 시 주문 상세 조회로 이벤트 누락을 대조해야 한다. 실거래 연결 시에는 해당 계좌의 실제 잔고·수수료 및 거래 원장 대조가 추가로 필요하다. [토스증권 공식 주문·체결 계약](https://openapi.tossinvest.com/openapi-docs/latest/openapi.json)

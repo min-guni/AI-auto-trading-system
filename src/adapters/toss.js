@@ -58,3 +58,18 @@ export async function tossPrices(symbols, { fetcher = fetch, getToken = tossAcce
   }
   return marks;
 }
+
+export const tradingDate = at => new Intl.DateTimeFormat('sv-SE', { timeZone:'Asia/Seoul' }).format(at);
+
+export async function regularSession(date, token) {
+  const { result } = await request(fetch, '/api/v1/market-calendar/KR?date=' + date, {
+    headers:{ Authorization:'Bearer ' + token }
+  });
+  if (result?.today?.date !== date) throw new Error('토스 장 일정 기준일 불일치');
+  const regular = result.today.integrated?.regularMarket;
+  if (!regular) return null;
+  const start = Date.parse(regular.startTime), end = Date.parse(regular.endTime);
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start >= end ||
+      tradingDate(start) !== date || tradingDate(end) !== date) throw new Error('토스 장 일정 오류');
+  return { start, end };
+}
