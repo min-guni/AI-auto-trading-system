@@ -8,6 +8,7 @@ macOS 터미널에서 RSS·Atom 기사를 수집하고, Codex의 기사 분석�
 
 | 명령 | 결과 |
 |---|---|
+| `npm run settings` | macOS 설정 창에서 RSS 추가·삭제, 토스 인증키 입력·교체 |
 | `npm test` | 외부 서비스 접속 없이 자동 테스트 실행 |
 | `npm run news -- demo` | 고정 시각·가상 RSS·저장된 모델 응답으로 전체 흐름 재생. 삼성전자 발췌 점수 +0.75, 메모리 DB 사용 |
 | `npm run news -- collect` | 설정한 피드를 한 번 수집하고 기사·수집 위치를 SQLite에 저장 |
@@ -22,9 +23,15 @@ macOS 터미널에서 RSS·Atom 기사를 수집하고, Codex의 기사 분석�
 
 실제 분석에는 `codex login`의 ChatGPT 로그인이 필요하다. 현재 CLI 어댑터는 로컬에서 확인한 `codex-cli 0.144.6`의 옵션을 대상으로 한다. 다른 버전은 차단 상태로 기록한다. 기본 DB 경로는 `~/Library/Application Support/news-paper-trading/news.sqlite`다. 다른 경로는 `NEWS_DB`, 다른 피드·종목 사전 JSON 경로는 `NEWS_CONFIG`로 지정한다.
 
+## 프로그램 설정
+
+`npm run settings`로 설정 창을 연다. macOS와 Apple 명령줄 개발 도구의 Swift가 필요하다. **뉴스 RSS** 탭에서 언론사 이름과 RSS 주소를 입력하고 **RSS 추가**를 누른다. 목록의 **삭제**를 누르면 해당 피드의 수집을 중단한다. 최초 목록에는 한국경제 증권 피드가 있다. 실행 중인 `news watch`는 다음 수집 주기에 변경된 목록을 읽는다.
+
+기본 RSS 설정은 사용자 폴더의 `~/Library/Application Support/news-paper-trading/feeds.json`에 저장한다. `NEWS_CONFIG`가 지정된 경우 설정 창과 수집기는 해당 파일의 피드 목록을 사용한다. 토스 인증키는 macOS 키체인에 저장한다. 기존 키체인 설정과 환경변수도 지원하며, 직접 지정한 토큰이나 인증 환경변수가 우선한다.
+
 ## 점수 읽기
 
-한국경제 증권 RSS를 수집하고 KRX KIND의 코스피·코스닥·코넥스 상장법인 전체에서 대상 회사를 찾는다. 회사별 대표 종목 코드를 사용한다. 한국 날짜 기준 하루 한 번 공식 목록을 받아 SQLite에 보관한다. `aliases`는 기사에서 쓰는 별칭을 추가한다. 기존 사용자 설정에 `stocks`가 있으면 그 사전을 사용한다. [KRX 상장법인목록](https://kind.krx.co.kr/corpgeneral/corpList.do?method=loadInitPage) · [한국경제 RSS](https://www.hankyung.com/feed)
+등록한 RSS를 수집하고 KRX KIND의 코스피·코스닥·코넥스 상장법인 전체에서 대상 회사를 찾는다. 회사별 대표 종목 코드를 사용한다. 한국 날짜 기준 하루 한 번 공식 목록을 받아 SQLite에 보관한다. `aliases`는 기사에서 쓰는 별칭을 추가한다. 기존 사용자 설정에 `stocks`가 있으면 그 사전을 사용한다. [KRX 상장법인목록](https://kind.krx.co.kr/corpgeneral/corpList.do?method=loadInitPage) · [한국경제 RSS](https://www.hankyung.com/feed)
 
 Codex에는 제목·본문에서 식별한 회사와 기사만 전달한다. 본문을 읽을 수 없으면 RSS 발췌를 사용하며 이때 신뢰도 상한은 75다. 제목만 있는 기사는 열람용으로 보존한다.
 
@@ -36,7 +43,7 @@ Codex에는 제목·본문에서 식별한 회사와 기사만 전달한다. 본
 
 `npm run preview`는 SQLite의 뉴스 점수, 토스증권 현재가, 로컬 모의 잔고로 계산한다. 최초 모의 잔고는 현금 1,000만원·보유 0주다. 각 종목은 같은 잔고에서 독립적으로 계산하며 미리보기는 잔고를 읽기만 한다. 다른 잔고를 적용하려면 `PAPER_ACCOUNT`에 `{"cashWon":"9600000","positions":{"005930":"5"}}` 형식의 로컬 JSON 파일 경로를 지정한다.
 
-토스증권 WTS에서 Open API 키를 발급하고 호출할 IP를 등록한다. macOS ‘키체인 접근’의 로그인 키체인에 암호 항목 두 개를 만든다. 두 항목의 이름은 `news-paper-trading.toss`, 계정은 각각 `client_id`와 `client_secret`, 암호는 각 발급값이다. 이미 발급된 토큰을 사용하려면 프로세스에 `TOSS_ACCESS_TOKEN`을 제공한다. 키로 새 토큰을 발급하면 토스가 같은 클라이언트의 이전 토큰을 만료시킨다. [토스증권 Open API](https://developers.tossinvest.com/docs/market-data)
+토스증권 WTS에서 Open API 키를 발급하고 호출할 IP를 등록한다. 프로젝트에서 `npm run settings`를 실행하고 **토스 인증키** 탭에 Client ID와 Client Secret을 입력한 뒤 **키체인에 저장**을 누른다. 새로 입력한 키는 다음 토큰 발급에 사용한다. macOS가 키체인 접근 허용을 요청할 수 있다. 이미 발급된 토큰을 사용하려면 프로세스에 `TOSS_ACCESS_TOKEN`을 제공한다. 키로 새 토큰을 발급하면 토스가 같은 클라이언트의 이전 토큰을 만료시킨다. [토스증권 Open API](https://developers.tossinvest.com/docs/market-data)
 
 ```sh
 npm run news -- run 10

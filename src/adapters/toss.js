@@ -4,12 +4,27 @@ import { promisify } from 'node:util';
 const exec = promisify(execFile);
 const origin = 'https://openapi.tossinvest.com';
 
-async function keychainValue(account) {
+const keychainRead = async account => (await exec('/usr/bin/security',
+  ['find-generic-password', '-s', 'news-paper-trading.toss', '-a', account, '-w'])).stdout.trim();
+
+export async function tossCredentials(env = process.env, read = keychainRead) {
+  if (env.TOSS_CLIENT_ID && env.TOSS_CLIENT_SECRET) {
+    return { client_id:env.TOSS_CLIENT_ID, client_secret:env.TOSS_CLIENT_SECRET };
+  }
+  let saved;
   try {
-    const { stdout } = await exec('/usr/bin/security', ['find-generic-password', '-s', 'news-paper-trading.toss', '-a', account, '-w']);
-    return stdout.trim();
+    try { saved = await read('credentials-v1'); }
+    catch (error) { if (error.code !== 44) throw error; } // security: errSecItemNotFound
+    const pair = saved === undefined ? { client_id:env.TOSS_CLIENT_ID || await read('client_id'),
+      client_secret:env.TOSS_CLIENT_SECRET || await read('client_secret') } : JSON.parse(saved);
+    if (![pair.client_id,pair.client_secret].every(value => typeof value === 'string' && value.trim())) {
+      throw new Error('인증키 형식 오류');
+    }
+    const client_id = env.TOSS_CLIENT_ID || pair.client_id;
+    const client_secret = env.TOSS_CLIENT_SECRET || pair.client_secret;
+    return { client_id, client_secret };
   } catch {
-    throw new Error('토스증권 인증키 필요: 로그인 키체인의 news-paper-trading.toss 항목에 client_id와 client_secret을 등록하세요.');
+    throw new Error('토스증권 인증키를 읽을 수 없습니다. npm run settings에서 키를 저장하고 키체인 접근을 허용하세요.');
   }
 }
 
@@ -26,8 +41,7 @@ async function request(fetcher, path, options) {
 
 export async function tossAccessToken(fetcher = fetch) {
   if (process.env.TOSS_ACCESS_TOKEN) return process.env.TOSS_ACCESS_TOKEN;
-  const client_id = process.env.TOSS_CLIENT_ID || await keychainValue('client_id');
-  const client_secret = process.env.TOSS_CLIENT_SECRET || await keychainValue('client_secret');
+  const { client_id, client_secret } = await tossCredentials();
   const body = new URLSearchParams({ grant_type:'client_credentials', client_id, client_secret });
   const token = await request(fetcher, '/oauth2/token', { method:'POST', body });
   if (token.token_type !== 'Bearer' || typeof token.access_token !== 'string' || !token.access_token) {

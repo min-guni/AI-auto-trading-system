@@ -14,7 +14,6 @@ async function main() {
     if (command !== 'help') process.exitCode = 1;
     return;
   }
-  const config = await loadNewsConfig();
   const limit = Number(process.argv[3] ?? 10);
   if (!Number.isSafeInteger(limit) || limit < 1) throw new Error('분석 건수는 양의 정수여야 합니다.');
   const store = await openNewsStore(command === 'demo' ? ':memory:' : undefined);
@@ -29,18 +28,24 @@ async function main() {
       return print({ mode:'fixture',scores:store.scores(now()) });
     }
     if (command === 'universe') {
-      const { stocks, ...metadata } = await loadUniverse(store, config);
+      const { stocks, ...metadata } = await loadUniverse(store, await loadNewsConfig());
       return print({ ...metadata, count: Object.keys(stocks).length });
     }
-    if (command === 'scores') return print(store.scores(Date.now(),(await loadUniverse(store, config)).stocks));
+    if (command === 'scores') return print(store.scores(Date.now(),(await loadUniverse(store, await loadNewsConfig())).stocks));
     if (command === 'history') return print(store.history());
     if (command === 'reanalyze') {
       if (!process.argv[3]) throw new Error('사건 ID가 필요합니다.');
       return print({ event:limit,version:store.reanalyze(limit) });
     }
     if (command === 'unblock') return print({ requeued:store.unblock() });
-    const readArticle = publisherReader(config.feeds);
+    let feedKey, readArticle;
     do {
+      const config = await loadNewsConfig();
+      const nextKey = JSON.stringify(config.feeds);
+      if (feedKey !== nextKey) {
+        feedKey = nextKey;
+        readArticle = publisherReader(config.feeds);
+      }
       let failed = false;
       if (command !== 'analyze') {
         const rows = await collect(store,config.feeds);
