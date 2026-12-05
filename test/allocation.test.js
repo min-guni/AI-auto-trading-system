@@ -137,7 +137,7 @@ test('zero equity, sub-share target or budget, and no shares to sell all explain
 
 test('CLI replays three fixture decisions and reads saved news demo output unchanged', t => {
   const cli = (...args) => JSON.parse(execFileSync(process.execPath, args));
-  const plans = cli('apps/cli/preview.js');
+  const plans = cli('apps/cli/preview.js', 'demo');
   assert.deepEqual(plans.map(p => p.action), ['BUY', 'SELL', 'HOLD']);
   const dir = mkdtempSync(join(tmpdir(), 'allocation-test-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));

@@ -20,6 +20,12 @@ function natural(value, field) {
   throw new TypeError(field + ' 값은 0 이상의 정수여야 합니다.');
 }
 
+export function parseAccount(account) {
+  const positions = Object.entries(record(account.positions, '보유 수량'))
+    .map(([code, quantity]) => [code, natural(quantity, code + ' 보유 수량')]);
+  return { cashWon: natural(account.cashWon, '현금'), positions: Object.fromEntries(positions) };
+}
+
 function time(value) {
   if (Number.isSafeInteger(value)) return value;
   return typeof value === 'string' && /(?:Z|[+-]\d\d:\d\d)$/u.test(value) ? Date.parse(value) : NaN;
@@ -85,17 +91,15 @@ export function planAllocation({ scores, symbol, marks, account, limits = {}, as
   if (typeof symbol !== 'string' || !symbol.trim()) throw new Error('종목 코드는 비어 있지 않은 문자열이어야 합니다.');
   const now = time(asOf);
   if (!Number.isFinite(now)) throw new Error('미리보기 기준 시각이 필요합니다.');
-  record(account.positions, '보유 수량');
+  const { cashWon: cash, positions } = parseAccount(account);
   const quotes = record(marks ?? {}, '종목별 시세');
   const policy = policyFor(limits);
   const score = selectScore(scores, symbol, now);
-  const cash = natural(account.cashWon, '현금');
   const mark = markAt(quotes[symbol], now);
   let held = 0n;
   let stockValue = 0n;
   const unvalued = [];
-  for (const [code, quantity] of Object.entries(account.positions)) {
-    const shares = natural(quantity, code + ' 보유 수량');
+  for (const [code, shares] of Object.entries(positions)) {
     if (!shares) continue;
     const quote = code === symbol ? mark : markAt(quotes[code], now);
     if (code === symbol) held = shares;
@@ -106,7 +110,7 @@ export function planAllocation({ scores, symbol, marks, account, limits = {}, as
   const equityWon = unvalued.length ? null : cash + stockValue;
   const plan = {
     symbol, asOf, score, action: 'HOLD', reason: null,
-    heldShares: held, priceWon: mark.price ?? null, priceAsOf: mark.timestamp ?? null,
+    heldShares: held, priceWon: mark.price ?? null, priceAsOf: mark.timestamp ?? null, quoteReason: mark.reason ?? null,
     equityWon, valuationReason: unvalued.length ? '보유 종목 시세 부족으로 총자산 미산출' : null,
     unvalued, limits: policy, bindingLimits: [], budget: null,
     targetBp: null, targetShares: null, orderShares: 0n, orderWon: 0n,

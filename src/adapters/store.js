@@ -10,6 +10,8 @@ export class NewsStore {
     this.db = new DatabaseSync(path);
     this.db.exec(`
       PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;
+      CREATE TABLE IF NOT EXISTS krx_universe(id INTEGER PRIMARY KEY CHECK(id=1), day TEXT NOT NULL, list TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS paper_account(id INTEGER PRIMARY KEY CHECK(id=1), cash_won TEXT NOT NULL, positions TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS feeds(url TEXT PRIMARY KEY, etag TEXT, modified TEXT, revision INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY, version INTEGER NOT NULL, created INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS articles(id INTEGER PRIMARY KEY, event INTEGER NOT NULL REFERENCES events,
@@ -29,6 +31,21 @@ export class NewsStore {
     `);
   }
   close() { this.db.close(); }
+  paperAccount() {
+    this.db.prepare("INSERT OR IGNORE INTO paper_account VALUES(1,'10000000','{}')").run();
+    const row = this.db.prepare('SELECT cash_won,positions FROM paper_account WHERE id=1').get();
+    return { cashWon: row.cash_won, positions: JSON.parse(row.positions) };
+  }
+  marketList() {
+    return this.db.prepare('SELECT day,list FROM krx_universe WHERE id=1').get();
+  }
+  saveMarketList(day, list) {
+    return this.transaction(() => {
+      this.db.prepare(`INSERT INTO krx_universe VALUES(1,?,?) ON CONFLICT(id) DO UPDATE
+        SET day=excluded.day,list=excluded.list WHERE excluded.day>krx_universe.day`).run(day, list);
+      return this.marketList();
+    });
+  }
   transaction(work) {
     this.db.exec('BEGIN IMMEDIATE');
     try {
@@ -164,13 +181,22 @@ export class NewsStore {
       .all().map(row => ({ ...row, analysis: JSON.parse(row.analysis) }));
   }
   reanalyze(event) {
-    return this.transaction(() => {
-      const updated = this.db.prepare('UPDATE events SET version=version+1 WHERE id=? RETURNING version').get(event);
-      if (!updated) throw new Error('UNKNOWN_EVENT');
-      this.db.prepare(`INSERT INTO versions(event,version,title,text,kind,url,published,signature,state)
-        SELECT event,?,title,text,kind,url,published,signature,'PENDING' FROM versions WHERE event=? AND version=?`)
-        .run(updated.version,event,updated.version-1);
-      return updated.version;
+    return this.transaction(() => this.#newVersion(event));
+  }
+  #newVersion(event) {
+    const updated = this.db.prepare('UPDATE events SET version=version+1 WHERE id=? RETURNING version').get(event);
+    if (!updated) throw new Error('UNKNOWN_EVENT');
+    this.db.prepare(`INSERT INTO versions(event,version,title,text,kind,url,published,signature,state)
+      SELECT event,?,title,text,kind,url,published,signature,'PENDING' FROM versions WHERE event=? AND version=?`)
+      .run(updated.version,event,updated.version-1);
+    return updated.version;
+  }
+  queueForDictionary(dictionary, now) {
+    this.transaction(() => {
+      const rows = this.db.prepare(`SELECT v.event FROM versions v JOIN events e ON e.id=v.event AND e.version=v.version
+        WHERE v.state='DONE' AND v.published>? AND v.published<=? AND json_extract(v.analysis,'$.dictionary') IS NOT ?`)
+        .all(now-day,now,dictionary);
+      for (const row of rows) this.#newVersion(row.event);
     });
   }
   unblock() {

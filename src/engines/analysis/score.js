@@ -1,3 +1,5 @@
+import { companyMatcher } from '../../news/company_names.js';
+
 const directions = new Map([['POSITIVE', 1], ['NEUTRAL', 0], ['NEGATIVE', -1]]);
 const point = { type: 'integer', minimum: 0, maximum: 100 };
 const string = { type: 'string' };
@@ -35,7 +37,7 @@ const events = [
   ['NEGATIVE', /공급\s*계약.{0,25}(해지|취소)|적자\s*전환|영업\s*이익.{0,22}(감소|하락)/u]
 ];
 const ambiguous = /않|아니|아닌|아직|못했|못하|무산|부인|검토|전망|예상|가능성|기대|관측|추정|실패|미수주|불발|체결설|타사의|계열사의|자회사의|철회|오보|사실무근|미체결|미확정|보류|정정|가정|한다면|했다면|여부|가능|설명회/u;
-export function verify(raw, article, stocks) {
+export function verify(raw, article, stocks, mentioned = companyMatcher(stocks)) {
   if (!matches(raw, schema) || new Set(raw.signals.map(x => x.symbol)).size !== raw.signals.length)
     throw new Error('INVALID_MODEL_OUTPUT');
   return { summary: raw.summary, scope: raw.scope, signals: raw.signals.map(signal => {
@@ -49,12 +51,11 @@ export function verify(raw, article, stocks) {
     else if (offset < 0 || raw.scope !== 'STOCK' || !signal.direct) status = 'INSUFFICIENT_EVIDENCE';
     else {
       const names = stocks[signal.symbol];
-      const subject = names.some(name => ['은', '는', '이', '가'].some(p => quote.startsWith(name + p + ' ')));
+      const subject = names.some(name => ['은', '는', '이', '가'].some(p => quote.toUpperCase().startsWith(name.toUpperCase() + p + ' ')));
       const predicate = quote.slice(quote.indexOf(' ') + 1);
       // Explicit secondary subjects and reported clauses need contextual disambiguation.
       const secondarySubject = /(?:^|\s)[가-힣A-Za-z0-9]+(?:가|이|은|는)\s/u.test(predicate.replace(/영업\s*이익[이가은는]\s/g, '영업이익 '));
-      const otherCompany = Object.entries(stocks).some(([code, aliases]) =>
-        code !== signal.symbol && aliases.some(alias => quote.includes(alias)));
+      const otherCompany = Object.keys(mentioned(quote)).some(code => code !== signal.symbol);
       const observed = events.filter(([, pattern]) => pattern.test(quote)).map(([direction]) => direction);
       if (!subject || secondarySubject || /[.!?。]\s+\S/u.test(quote) || otherCompany || !sentenceStart || !sentenceEnd || ambiguous.test(quote)
           || observed.length !== 1 || observed[0] !== signal.direction || !signal.reason.trim()) status = 'NEEDS_REVIEW';

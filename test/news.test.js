@@ -12,7 +12,7 @@ import { analyzePending } from '../src/news/engine.js';
 const file = name => readFileSync(new URL('../'+name,import.meta.url),'utf8');
 const xml = file('fixtures/sample.xml');
 const raw = JSON.parse(file('fixtures/sample-analysis.json'));
-const { stocks } = JSON.parse(file('config/news.json'));
+const stocks = { '005930': ['삼성전자'], '005380': ['현대자동차', '현대차'] };
 const feed = { publisher:'테스트',url:'https://example.org/feed' };
 const item = parseFeed(Buffer.from(xml),feed.url)[0];
 const now = item.published+1000;

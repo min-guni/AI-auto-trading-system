@@ -105,11 +105,47 @@ class StructuredArticle(HTMLParser):
                 self.articles.append(plain(body))
 
 
+class MicrodataBody(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.stack = []
+        self.parts = []
+        self.articles = []
+
+    def handle_starttag(self, tag, attrs):
+        if not self.stack and "articleBody" not in dict(attrs).get("itemprop", "").split():
+            return
+        if tag in ("br", "p", "div", "li"):
+            self.parts.append(" ")
+        if tag not in ("area", "base", "br", "col", "embed", "hr", "img", "input",
+                       "link", "meta", "param", "source", "track", "wbr"):
+            self.stack.append(tag)
+
+    def handle_endtag(self, tag):
+        if tag in self.stack:
+            index = len(self.stack) - 1 - self.stack[::-1].index(tag)
+            del self.stack[index:]
+            self.parts.append(" ")
+            if not self.stack:
+                self.articles.append(" ".join("".join(self.parts).split()))
+                self.parts = []
+
+    def handle_data(self, data):
+        if self.stack and not any(tag in self.stack for tag in ("script", "style", "figure", "aside", "iframe")):
+            self.parts.append(data)
+
+
 def article_body(data):
+    html = data.decode("utf-8")
     parser = StructuredArticle()
-    parser.feed(data.decode("utf-8"))
+    parser.feed(html)
     parser.close()
     bodies = set(filter(None, parser.articles))
+    if not bodies:
+        microdata = MicrodataBody()
+        microdata.feed(html)
+        microdata.close()
+        bodies = set(filter(None, microdata.articles))
     return next(iter(bodies))[:12000] if len(bodies) == 1 else ""
 
 
