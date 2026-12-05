@@ -1,0 +1,9 @@
+{
+  "asOf": "2026-12-04T10:00:01+09:00",
+  "account": { "cashWon": "8600000", "positions": { "005930": "5", "000660": "20" } },
+  "marks": {
+    "005930": { "lastPrice": "80000", "currency": "KRW", "timestamp": "2026-12-04T10:00:00+09:00" },
+    "000660": { "lastPrice": "50000", "currency": "KRW", "timestamp": "2026-12-04T10:00:00+09:00" },
+    "005380": { "lastPrice": "90000", "currency": "KRW", "timestamp": "2026-12-04T10:00:00+09:00" }
+  }
+}

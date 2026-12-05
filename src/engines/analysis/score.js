@@ -65,6 +65,14 @@ export function verify(raw, article, stocks) {
   }) };
 }
 
+export function scoreBand(sum, count) {
+  const boundary = 2000n * BigInt(count);
+  if (boundary === 0n) return 'HOLD';
+  if (sum >= boundary) return 'POSITIVE';
+  if (sum <= -boundary) return 'NEGATIVE';
+  return 'HOLD';
+}
+
 export function aggregate(records) {
   const bySymbol = new Map();
   for (const row of records) {
@@ -81,8 +89,7 @@ export function aggregate(records) {
     }
   }
   return [...bySymbol.values()].map(({ sum, ...group }) => {
-    const boundary = 2000n * BigInt(group.count);
     return { ...group, sum: sum.toString(), mean: Number(sum) / (10000 * group.count),
-      band: sum >= boundary ? 'POSITIVE' : sum <= -boundary ? 'NEGATIVE' : 'HOLD' };
+      band: scoreBand(sum, group.count) };
   });
 }

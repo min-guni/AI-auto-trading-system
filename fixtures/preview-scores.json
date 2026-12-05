@@ -1,0 +1,53 @@
+[
+  {
+    "symbol": "005930",
+    "count": 1,
+    "evidence": [
+      {
+        "signalId": "1/1/005930",
+        "event": 1,
+        "version": 1,
+        "published": 1796345820000,
+        "kind": "BODY",
+        "score": 8000
+      }
+    ],
+    "sum": "8000",
+    "mean": 0.8,
+    "band": "POSITIVE"
+  },
+  {
+    "symbol": "000660",
+    "count": 1,
+    "evidence": [
+      {
+        "signalId": "2/1/000660",
+        "event": 2,
+        "version": 1,
+        "published": 1796345820000,
+        "kind": "BODY",
+        "score": -4000
+      }
+    ],
+    "sum": "-4000",
+    "mean": -0.4,
+    "band": "NEGATIVE"
+  },
+  {
+    "symbol": "005380",
+    "count": 1,
+    "evidence": [
+      {
+        "signalId": "3/1/005380",
+        "event": 3,
+        "version": 1,
+        "published": 1796345820000,
+        "kind": "BODY",
+        "score": 1000
+      }
+    ],
+    "sum": "1000",
+    "mean": 0.1,
+    "band": "HOLD"
+  }
+]

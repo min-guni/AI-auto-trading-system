@@ -4,5 +4,5 @@
   "private": true,
   "type": "module",
   "engines": { "node": ">=22.13.0" },
-  "scripts": { "news": "node apps/cli/news.js", "test": "node --test" }
+  "scripts": { "news": "node apps/cli/news.js", "preview": "node apps/cli/preview.js", "test": "node --test" }
 }
