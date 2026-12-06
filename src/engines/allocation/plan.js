@@ -1,4 +1,5 @@
 import { scoreBand } from '../analysis/score.js';
+import { summarizeEvidence } from '../analysis/sectors.js';
 
 const BP = 10_000n;
 const DAY_MS = 86_400_000;
@@ -34,10 +35,9 @@ function time(value) {
 function selectScore(scores, symbol, asOf) {
   const rows = scores.filter(row => row.symbol === symbol);
   if (rows.length > 1) throw new Error('종목별 집계가 중복되었습니다.');
-  const evidence = rows.length ? rows[0].evidence : [];
+  const evidence = rows.length ? (rows[0].observations ?? rows[0].evidence) : [];
   if (!Array.isArray(evidence)) throw new Error('저장된 사건별 근거 배열이 필요합니다.');
   const events = new Set();
-  let sum = 0n;
   const active = [];
   for (const item of evidence) {
     if (!Number.isSafeInteger(item.published) || item.published <= asOf - DAY_MS || item.published > asOf) continue;
@@ -46,12 +46,12 @@ function selectScore(scores, symbol, asOf) {
     if (events.has(item.event)) throw new Error('동일 사건에 복수의 활성 점수가 있습니다.');
     if (!Number.isInteger(item.score) || Math.abs(item.score) > 10000) throw new Error('사건 점수 범위 오류');
     events.add(item.event);
-    sum += BigInt(item.score);
     active.push(item);
   }
   active.sort((a, b) => a.event - b.event);
-  const count = BigInt(active.length);
-  return { sum, count, band: scoreBand(sum, count), signalIds: active.map(item => item.signalId) };
+  const summary = summarizeEvidence(active);
+  const { evidence:included, ...score } = summary;
+  return { ...score, band:scoreBand(score.numerator,score.denominator), signalIds:included.map(item=>item.signalId) };
 }
 
 function markAt(mark, asOf) {
@@ -121,7 +121,7 @@ export function planAllocation({ scores, symbol, marks, account, limits = {}, as
   if (score.band === 'HOLD') return hold('평균 점수가 매매 경계 안에 있음');
   const sell = score.band === 'NEGATIVE';
 
-  plan.targetBp = sell ? 0n : policy.symbolBp * score.sum / (BP * score.count);
+  plan.targetBp = sell ? 0n : policy.symbolBp * score.numerator / (BP * score.denominator);
   if (sell) plan.targetShares = 0n;
   if (mark.reason) return hold('대상 종목 ' + mark.reason);
   const price = mark.price;

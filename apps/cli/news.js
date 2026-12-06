@@ -28,10 +28,13 @@ async function main() {
       return print({ mode:'fixture',scores:store.scores(now()) });
     }
     if (command === 'universe') {
-      const { stocks, ...metadata } = await loadUniverse(store, await loadNewsConfig());
-      return print({ ...metadata, count: Object.keys(stocks).length });
+      const { stocks, sectors, ...metadata } = await loadUniverse(store, await loadNewsConfig());
+      return print({ ...metadata, count: Object.keys(stocks).length, sectorCount: sectors?.length });
     }
-    if (command === 'scores') return print(store.scores(Date.now(),(await loadUniverse(store, await loadNewsConfig())).stocks));
+    if (command === 'scores') {
+      const { stocks,sectors } = await loadUniverse(store,await loadNewsConfig());
+      return print(store.scores(Date.now(),stocks,sectors));
+    }
     if (command === 'history') return print(store.history());
     if (command === 'reanalyze') {
       if (!process.argv[3]) throw new Error('사건 ID가 필요합니다.');
@@ -54,8 +57,8 @@ async function main() {
       }
       if (command !== 'collect') {
         try {
-          const { stocks } = await loadUniverse(store, config);
-          const jobs = await analyzePending(store,stocks,{ limit,readArticle });
+          const { stocks,sectors } = await loadUniverse(store, config);
+          const jobs = await analyzePending(store,stocks,{ limit,readArticle,topics:sectors });
           print(jobs);
           failed ||= jobs.some(job => job.error);
         } catch (error) {

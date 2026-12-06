@@ -2,6 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
 import { digest } from '../news/feed.js';
 import { sameReport } from '../news/cluster.js';
+import { dictionaryVersion } from '../engines/analysis/sectors.js';
 import { aggregate } from '../engines/analysis/score.js';
 
 const day = 86400000;
@@ -42,7 +43,8 @@ export class NewsStore {
   saveMarketList(day, list) {
     return this.transaction(() => {
       this.db.prepare(`INSERT INTO krx_universe VALUES(1,?,?) ON CONFLICT(id) DO UPDATE
-        SET day=excluded.day,list=excluded.list WHERE excluded.day>krx_universe.day`).run(day, list);
+        SET day=excluded.day,list=excluded.list WHERE excluded.day>krx_universe.day
+        OR (excluded.day=krx_universe.day AND json_array_length(krx_universe.list,'$[0]')<5)`).run(day, list);
       return this.marketList();
     });
   }
@@ -169,11 +171,11 @@ export class NewsStore {
       return state;
     });
   }
-  scores(now, stocks) {
+  scores(now, stocks, topics) {
     const rows = this.db.prepare(`SELECT v.*, COALESCE(i.kind,v.kind) AS input_kind FROM events e
       JOIN versions v ON v.event=e.id AND v.version=e.version LEFT JOIN inputs i ON i.event=v.event AND i.version=v.version
       WHERE v.state='DONE' AND v.published>? AND v.published<=? ORDER BY v.event`).all(now-day,now);
-    const dictionary = stocks && digest(JSON.stringify(stocks));
+    const dictionary = stocks && dictionaryVersion(stocks,topics);
     return aggregate(rows.map(row => ({ ...row, kind:row.input_kind, analysis: JSON.parse(row.analysis) })).filter(row => !dictionary || row.analysis.dictionary === dictionary));
   }
   history() {

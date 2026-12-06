@@ -32,8 +32,8 @@ async function main() {
         const recovered = await engine.resume();
         if (command === 'resume') return print(recovered);
         const config = await loadNewsConfig();
-        const { stocks } = await loadUniverse(store,config);
-        print({ recovered, orders:await runSignals(engine,stocks,config.limits) });
+        const { stocks,sectors } = await loadUniverse(store,config);
+        print({ recovered, orders:await runSignals(engine,stocks,config.limits,undefined,sectors) });
       } catch (error) {
         if (command !== 'watch') throw error;
         console.error(error.message);

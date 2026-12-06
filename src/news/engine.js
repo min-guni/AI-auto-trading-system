@@ -1,12 +1,13 @@
 import { pollFeed, digest } from './feed.js';
+import { dictionaryVersion, mentionedSectors } from '../engines/analysis/sectors.js';
 import { verify } from '../engines/analysis/score.js';
 import { analyzeWithCodex } from '../adapters/codex.js';
 import { companyMatcher } from './company_names.js';
 
-export async function analyzePending(store, stocks, { analyze = analyzeWithCodex, limit = 10, now = Date.now, readArticle } = {}) {
+export async function analyzePending(store, stocks, { analyze = analyzeWithCodex, limit = 10, now = Date.now, readArticle, topics } = {}) {
   const results = [];
   const mentioned = companyMatcher(stocks);
-  const dictionary = digest(JSON.stringify(stocks));
+  const dictionary = dictionaryVersion(stocks,topics);
   store.queueForDictionary(dictionary, now());
   for (let index = 0; index < limit; index++) {
     const job = store.claim(now());
@@ -23,14 +24,17 @@ export async function analyzePending(store, stocks, { analyze = analyzeWithCodex
         result = { scope:'TITLE_ONLY',signals:[],source:input.status };
       } else {
         const article = { ...job,...input };
-        const candidates = mentioned(job.title + '\n' + input.text);
-        if (Object.keys(candidates).length) {
+        const text = job.title + '\n' + input.text;
+        const candidates = mentioned(text);
+        const sectors = mentionedSectors(text,stocks,topics);
+        if (Object.keys(candidates).length || sectors.length) {
+          article.sectors = sectors.map(({id,name,terms})=>({id,name,terms}));
           const { raw, analyzer } = await analyze(article,candidates);
-          result = { ...verify(raw,article,candidates,mentioned), analyzer };
+          result = { ...verify(raw,article,candidates,mentioned,sectors,stocks), analyzer };
         } else {
-          result = { scope:'OTHER', signals:[], summary:'입력에서 상장사명·별칭을 찾지 못함', analyzer:'name-match' };
+          result = { scope:'OTHER', signals:[], summary:'입력에서 상장사명·별칭 또는 등록된 사업 분야를 찾지 못함', analyzer:'name-match' };
         }
-        Object.assign(result, { contract:1, source:input.status, kind:input.kind, dictionary,
+        Object.assign(result, { contract:2, source:input.status, kind:input.kind, dictionary,
           inputHash:digest(JSON.stringify([job.title,input.kind,input.text])) });
       }
     } catch (error) { failure = error; }

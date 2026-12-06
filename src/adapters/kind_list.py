@@ -42,6 +42,8 @@ def companies(data):
         raise ValueError("상장법인 표 누락")
     header, *rows = table.rows
     code, name, market = (header.index(field) for field in ("종목코드", "회사명", "시장구분"))
+    industry = header.index("업종") if "업종" in header else None
+    products = header.index("주요제품") if "주요제품" in header else None
     result = []
     seen = set()
     markets = {"유가": "KOSPI", "코스닥": "KOSDAQ", "코넥스": "KONEX"}
@@ -50,7 +52,8 @@ def companies(data):
         if not re.fullmatch(r"[0-9A-Z]{6}", symbol) or symbol in seen or not row[name]:
             raise ValueError("상장법인 행 오류")
         seen.add(symbol)
-        result.append((symbol, row[name], markets[row[market]]))
+        result.append((symbol, row[name], markets[row[market]],
+                       row[industry] if industry is not None else "", row[products] if products is not None else ""))
     if {r[2] for r in result} != set(markets.values()):
         raise ValueError("전체 시장 목록 누락")
     return sorted(result)

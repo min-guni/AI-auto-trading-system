@@ -26,17 +26,20 @@ function database(t) {
 
 test('KIND import reads all markets and letter codes, caches by Korean date and keeps the good list on error', async t => {
   const store = database(t);
-  const rows = [['종목코드','회사명','시장구분'],['0175C0','유캐스트','코스닥'],['005930','삼성전자','유가'],['0061P0','에이치스틸','코넥스']];
+  const rows = [['종목코드','회사명','시장구분','업종','주요제품'],['0175C0','유캐스트','코스닥','통신장비 제조업','통신장비'],
+    ['005930','삼성전자','유가','전자부품 제조업','메모리'],['0061P0','에이치스틸','코넥스','철강 제조업','철강판']];
   const html = '<table>' + rows.map(row => '<tr>' + row.map(cell => '<td>'+cell+'</td>').join('') + '</tr>').join('') + '</table>';
   const body = execFileSync('python3', ['-c', 'import sys; sys.stdout.buffer.write(sys.stdin.read().encode("cp949"))'], { input:html });
   let downloads = 0;
   const fetcher = async () => { downloads++; return new Response(body); };
   const config = { aliases:{'005930':['삼성전자','삼전'], '999999':['미상장']} };
+  store.saveMarketList('2026-12-04', JSON.stringify([['005930','삼성전자','KOSPI']]));
   const first = await loadUniverse(store,config,{ now, fetcher });
   assert.deepEqual(first.markets, {KOSPI:1,KOSDAQ:1,KONEX:1});
   assert.deepEqual(first.stocks['005930'], ['삼성전자','삼전']);
   assert.deepEqual(first.stocks['0175C0'], ['유캐스트']);
   assert.equal(first.stocks['999999'], undefined);
+  assert.ok(first.sectors.find(topic => topic.name === '철강판')?.suppliers['0061P0']);
   await loadUniverse(store,config,{ now:now+1000, fetcher });
   assert.equal(downloads,1);
   const midnight = Date.parse('2026-12-05T00:00:00+09:00');

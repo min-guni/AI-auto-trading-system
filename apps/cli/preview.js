@@ -14,8 +14,8 @@ async function main() {
     const store = await openNewsStore();
     try {
       const config = await loadNewsConfig();
-      const { stocks } = await loadUniverse(store, config);
-      const scores = store.scores(Date.now(), stocks);
+      const { stocks,sectors } = await loadUniverse(store, config);
+      const scores = store.scores(Date.now(), stocks,sectors);
       const account = process.env.PAPER_ACCOUNT ? await loadJSON(process.env.PAPER_ACCOUNT) : store.paperAccount();
       return print(await livePreview({ scores, stocks, account, limits:config.limits, symbol:args[1] }));
     } finally { store.close(); }

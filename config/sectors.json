@@ -1,0 +1,29 @@
+[
+  {
+    "id": "sector:hbm",
+    "name": "HBM",
+    "terms": ["HBM", "HBM3", "HBM3E", "HBM4", "HBM4E", "고대역폭 메모리", "고대역폭메모리"],
+    "suppliers": {
+      "005930": "https://news.samsung.com/global/samsung-ships-industry-first-commercial-hbm4-with-ultimate-performance-for-ai-computing",
+      "000660": "https://news.skhynix.com/en/sk-hynix-completes-worlds-first-hbm4-development-and-readies-mass-production/"
+    }
+  },
+  {
+    "id": "sector:ev-battery",
+    "name": "전기차 배터리",
+    "terms": ["전기차 배터리", "전기차용 배터리", "EV 배터리"],
+    "suppliers": {
+      "373220": "https://www.lgensol.com/upload/file/download/LG_Energy_Solution_2025_ESG_Report_EN%5B5%5D.pdf#page=12",
+      "006400": "https://www.samsungsdi.com/sdi-now/sdi-news/4982.html"
+    }
+  },
+  {
+    "id": "sector:lng-carrier",
+    "name": "LNG 운반선",
+    "terms": ["LNG 운반선", "LNG운반선", "LNG선", "액화천연가스 운반선"],
+    "suppliers": {
+      "042660": "https://www.hanwhaocean.com/media/news10/?notcSeqNo=57184",
+      "010140": "https://samsungshi.com/En/Ps_ship.aspx"
+    }
+  }
+]

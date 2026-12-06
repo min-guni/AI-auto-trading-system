@@ -11,9 +11,9 @@ function liveMarket() {
   };
 }
 
-export async function runSignals(engine, stocks, limits, market = liveMarket()) {
+export async function runSignals(engine, stocks, limits, market = liveMarket(), topics) {
   const { store, now } = engine;
-  const scores = store.scores(now(),stocks).filter(row => row.band !== 'HOLD');
+  const scores = store.scores(now(),stocks,topics).filter(row => row.band !== 'HOLD');
   if (!scores.length) return [];
   const session = await market.session(tradingDate(now()));
   const inSession = time => session && session.start <= time && time < session.end;
@@ -35,7 +35,7 @@ export async function runSignals(engine, stocks, limits, market = liveMarket()) 
       if (needed.some(code => !inSession(Date.parse(marks[code]?.timestamp)))) return;
       const account = store.paperAccount();
       if (JSON.stringify(before) !== JSON.stringify(account)) return;
-      const current = store.scores(at,stocks);
+      const current = store.scores(at,stocks,topics);
       const plan = planAllocation({ symbol,scores:current,account,limits,marks,asOf:at });
       if (!plan.orderShares || JSON.stringify(ids) !== JSON.stringify(plan.score.signalIds)) return;
       return engine.insert({ id,symbol,side:plan.action,shares:String(plan.orderShares),price:String(plan.priceWon) },
