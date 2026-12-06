@@ -38,7 +38,7 @@ export function parseFeed(bytes, base) {
   return rows;
 }
 
-export async function pollFeed(store, feed, { fetcher = fetch, now = Date.now } = {}) {
+export async function readFeed(store, feed, { fetcher = fetch, now = Date.now } = {}) {
   const previous = store.checkpoint(feed.url);
   const headers = { accept: 'application/rss+xml, application/atom+xml, application/xml, text/xml' };
   if (previous?.etag) headers['if-none-match'] = previous.etag;
@@ -55,6 +55,11 @@ export async function pollFeed(store, feed, { fetcher = fetch, now = Date.now } 
     chunks.push(chunk);
   }
   const items = parseFeed(Buffer.concat(chunks), feed.url);
-  return store.ingest(feed, items, { etag: response.headers.get('etag'), modified: response.headers.get('last-modified') },
-    previous?.revision ?? 0, now());
+  return { feed, items, validators:{ etag: response.headers.get('etag'), modified: response.headers.get('last-modified') },
+    revision:previous?.revision ?? 0, at:now() };
+}
+
+export async function pollFeed(store, feed, options) {
+  const batch = await readFeed(store, feed, options);
+  return batch.unchanged ? batch : store.ingest(feed,batch.items,batch.validators,batch.revision,batch.at);
 }

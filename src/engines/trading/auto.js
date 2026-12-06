@@ -3,11 +3,9 @@ import { planAllocation } from '../allocation/plan.js';
 import { tossAccessToken, tossPrices, regularSession, tradingDate } from '../../adapters/toss.js';
 
 export function liveMarket() {
-  let token;
-  const getToken = () => token ??= tossAccessToken();
   return {
-    session: async date => regularSession(date,await getToken()),
-    prices: symbols => tossPrices(symbols,{getToken})
+    session: async date => regularSession(date,await tossAccessToken()),
+    prices: (symbols,execution=true)=>tossPrices(symbols,{execution})
   };
 }
 

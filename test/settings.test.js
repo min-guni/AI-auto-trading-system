@@ -42,6 +42,11 @@ case "clear":
     for row in try file.list() { try file.remove(url:row.url) }
 default: fatalError()
 }
+let revision = KeyRevision(directory:URL(fileURLWithPath:CommandLine.arguments[2]).deletingLastPathComponent())
+let before = try revision.access()
+let after = try revision.access(expected:before) {}
+precondition(after != before)
+do { _ = try revision.access(expected:before) { fatalError("stale credentials saved") }; fatalError("generation reused") } catch is SettingsError {}
 try storeKeys(id:"test-id", secret:"test-secret", update:{ _,_ in errSecItemNotFound }, add:{ item in
     let attrs = item as NSDictionary
     precondition(attrs[kSecAttrAccount] as? String == "credentials-v1")

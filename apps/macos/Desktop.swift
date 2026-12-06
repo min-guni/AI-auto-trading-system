@@ -31,7 +31,7 @@ private struct DesktopPaths {
 }
 
 private enum TaskSlot: CaseIterable {
-    case news, trade, lookup
+    case news, trade, lookup, account, history, orders, scores, detail, feeds
 }
 
 @MainActor
@@ -43,24 +43,26 @@ private final class JobRunner: ObservableObject {
         var reachedEOF = false
         var status: Int32?
         var stopping = false
+        var captured = Data()
+        var receive: ((Any) -> Void)?
     }
 
     @Published private(set) var active: Set<TaskSlot> = []
     @Published private(set) var stopping: Set<TaskSlot> = []
     @Published private(set) var output = ""
-    private let paths: DesktopPaths
+    let paths: DesktopPaths
     private var jobs: [TaskSlot: Job] = [:]
 
     init(paths: DesktopPaths) { self.paths = paths }
 
-    func start(_ slot: TaskSlot, title: String, script: String, arguments: [String]) {
+    func start(_ slot: TaskSlot, title: String, script: String, arguments: [String], receive: ((Any) -> Void)? = nil) {
         guard jobs[slot] == nil else { return }
         let process = Process()
         let pipe = Pipe()
         let reader = pipe.fileHandleForReading
         let id = UUID()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        process.arguments = ["node", "apps/cli/\(script).js"] + arguments
+        process.arguments = ["node", "--no-warnings", "apps/cli/\(script).js"] + arguments
         process.environment = paths.environment
         process.currentDirectoryURL = paths.project
         process.standardOutput = pipe
@@ -77,7 +79,7 @@ private final class JobRunner: ObservableObject {
         }
         do {
             try process.run()
-            jobs[slot] = Job(id: id, process: process)
+            jobs[slot] = Job(id: id, process: process, receive: receive)
             active.insert(slot)
             append("\n▶ \(title)\n")
         } catch {
@@ -100,6 +102,7 @@ private final class JobRunner: ObservableObject {
 
     private func read(_ data: Data, from slot: TaskSlot, id: UUID) {
         guard var job = jobs[slot], job.id == id else { return }
+        if job.receive != nil { job.captured.append(data) }
         job.pending.append(data)
         job.reachedEOF = data.isEmpty
         let count = job.reachedEOF ? job.pending.count :
@@ -125,6 +128,10 @@ private final class JobRunner: ObservableObject {
         jobs[slot] = nil
         active.remove(slot)
         stopping.remove(slot)
+        if let receive = job.receive, !job.stopping {
+            if status == 0, let result = try? JSONSerialization.jsonObject(with:job.captured) { receive(result) }
+            else { receive(["uiError":String(decoding:job.captured.suffix(1800),as:UTF8.self)]) }
+        }
         let message = job.stopping ? "중지됨" : status == 0 ? "완료" : "종료 코드 \(status)"
         append("\n[\(message)]\n")
     }
@@ -136,91 +143,315 @@ private final class JobRunner: ObservableObject {
     }
 }
 
-private struct DashboardView: View {
-    @ObservedObject var runner: JobRunner
-    @State private var symbol = "005930"
-    @State private var previewId = ""
+private typealias Row = [String:Any]
 
-    private var ticker: String { symbol.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(applicationName).font(.largeTitle.weight(.semibold))
-                Spacer()
-                Text("모의 계좌").foregroundStyle(.secondary)
-            }
-            GroupBox("뉴스") {
-                HStack {
-                    Button("수집·분석 1회") { runner.start(.news, title: "뉴스 수집·분석", script: "news", arguments: ["run", "3"]) }
-                        .disabled(runner.active.contains(.news))
-                    Button(runner.active.contains(.news) ? "뉴스 처리 중지" : "뉴스 자동 수집") {
-                        if runner.active.contains(.news) { runner.stop(.news) }
-                        else { runner.start(.news, title: "뉴스 자동 수집", script: "news", arguments: ["watch", "10"]) }
-                    }.disabled(runner.stopping.contains(.news))
-                    Button("종목 점수") { lookup("종목별 뉴스 점수", script: "news", arguments: ["scores"]) }
-                        .disabled(runner.active.contains(.lookup))
-                    Button("분석 이력") { lookup("최근 기사 분석 이력", script: "news", arguments: ["history", "5"]) }
-                        .disabled(runner.active.contains(.lookup))
-                    Spacer()
-                }
-            }
-            GroupBox("모의매매") {
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack {
-                        TextField("종목 코드", text: $symbol).frame(width: 105)
-                        Button("시세 미리보기") {
-                            runner.start(.trade, title: "\(ticker) 현재가 미리보기", script: "preview", arguments: ["live", ticker])
-                        }.disabled(runner.active.contains(.trade) || ticker.range(of: "^[0-9A-Z]{6}$", options: .regularExpression) == nil)
-                        Button("예제 미리보기") { lookup("예제 미리보기", script: "preview", arguments: ["demo"]) }
-                            .disabled(runner.active.contains(.lookup))
-                        Spacer()
-                    }
-                    HStack {
-                        Button(runner.active.contains(.trade) ? "매매 작업 중지" : "자동 모의매매 시작") {
-                            if runner.active.contains(.trade) { runner.stop(.trade) }
-                            else { runner.start(.trade, title: "자동 모의매매", script: "trade", arguments: ["watch"]) }
-                        }.disabled(runner.stopping.contains(.trade))
-                        Button("잔고") { lookup("모의 잔고", script: "trade", arguments: ["account"]) }
-                            .disabled(runner.active.contains(.lookup))
-                        Button("주문 내역") { lookup("모의 주문 내역", script: "trade", arguments: ["orders"]) }
-                            .disabled(runner.active.contains(.lookup))
-                        Spacer()
-                    }
-                    HStack {
-                        Button("실행용 미리보기") {
-                            runner.start(.trade,title: "실행용 미리보기",script: "trade",arguments: ["draft",ticker])
-                        }.disabled(runner.active.contains(.trade) || ticker.range(of: "^[0-9A-Z]{6}$", options: .regularExpression) == nil)
-                        TextField("미리보기 ID",text: $previewId).frame(maxWidth: 300)
-                        Button("모의 주문 실행") {
-                            runner.start(.trade,title: "모의 주문 실행",script: "trade",arguments: ["execute",previewId.trimmingCharacters(in: .whitespacesAndNewlines)])
-                        }.disabled(runner.active.contains(.trade) || UUID(uuidString: previewId.trimmingCharacters(in: .whitespacesAndNewlines)) == nil)
-                    }
-                }
-            }
-            Text("실행 결과").font(.headline)
-            ScrollViewReader { scroll in
-                ScrollView {
-                    Text(runner.output.isEmpty ? "예제 미리보기로 매수·매도·관망을 확인할 수 있습니다." : runner.output)
-                        .font(.system(.body, design: .monospaced))
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(12)
-                    Color.clear.frame(height: 1).id("end")
-                }
-                .onChange(of: runner.output) { _ in scroll.scrollTo("end", anchor: .bottom) }
-            }
-            .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
-        }
-        .padding(20)
-        .frame(minWidth: 610, minHeight: 470)
-    }
-
-    private func lookup(_ title: String, script: String, arguments: [String]) {
-        runner.start(.lookup, title: title, script: script, arguments: arguments)
+private enum Page:String, CaseIterable {
+    case assets = "내 자산", news = "뉴스 분석", trade = "모의 주문", settings = "설정"
+    var icon:String {
+        switch self { case .assets:return "wallet.pass.fill"; case .news:return "newspaper.fill"
+        case .trade:return "arrow.left.arrow.right"; case .settings:return "slider.horizontal.3" }
     }
 }
 
+private func words(_ value:Any?, _ fallback:String = "—") -> String {
+    if let s = value as? String { return s }
+    if let n = value as? NSNumber { return n.stringValue }
+    return fallback
+}
+private func money(_ value:Any?) -> String {
+    guard let s = value as? String, let d = Decimal(string:s) else { return "미산출" }
+    return d.formatted(.number.locale(Locale(identifier:"ko_KR"))) + "원"
+}
+private func clockText(_ value:Any?) -> String {
+    let date:Date?
+    if let number = value as? NSNumber { date = Date(timeIntervalSince1970:number.doubleValue/1000) }
+    else if let raw = value as? String {
+        let f = ISO8601DateFormatter(); f.formatOptions = [.withInternetDateTime,.withFractionalSeconds]
+        date = f.date(from:raw) ?? ISO8601DateFormatter().date(from:raw)
+    } else { date = nil }
+    return date?.formatted(date:.abbreviated,time:.shortened) ?? "—"
+}
+private func stateText(_ value:Any?) -> String {
+    let raw = words(value)
+    return ["FILLED":"체결 완료","PARTIAL":"부분 체결","REJECTED":"미체결","BUY":"매수","SELL":"매도","HOLD":"관망",
+        "READY":"실행 가능","ORDERED":"주문 접수","POSITIVE":"긍정","NEGATIVE":"부정","DONE":"분석 완료",
+        "PENDING":"분석 대기","RUNNING":"분석 중","READ_ONLY":"열람용","EXPIRED":"기간 만료","BLOCKED":"확인 필요"][raw] ?? raw
+}
+
+private struct Metric:View {
+    let title:String, value:String
+    var body:some View {
+        VStack(alignment:.leading,spacing:7) { Text(title).font(.callout).foregroundStyle(.secondary)
+            Text(value).font(.system(size:19,weight:.semibold)).monospacedDigit() }.frame(maxWidth:.infinity,alignment:.leading)
+    }
+}
+private struct EmptyLine:View {
+    let icon:String, message:String
+    var body:some View { Label(message,systemImage:icon).foregroundStyle(.secondary).padding(.vertical,10) }
+}
+
+private struct DashboardView: View {
+    @ObservedObject var runner: JobRunner
+    @State private var page:Page = .assets
+    @State private var balance:Row = [:]
+    @State private var draft:Row = [:]
+    @State private var receipt:Row = [:]
+    @State private var receiptDetail:Row = [:]
+    @State private var detailedOrder = ""
+    @State private var feeds:[Row] = []
+    @State private var scores:[Row] = []
+    @State private var history:[Row] = []
+    @State private var orders:[Row] = []
+    @State private var plans:[Row] = []
+    @State private var symbol = ""
+    @State private var previewId = ""
+    @State private var error = ""
+    @State private var showLog = false
+    @State private var showError = false
+    private var ticker:String { symbol.trimmingCharacters(in:.whitespacesAndNewlines).uppercased() }
+    private var valid:Bool { ticker.range(of:"^[0-9A-Z]{6}$",options:.regularExpression) != nil }
+    private func load(_ slot:TaskSlot,_ title:String,_ script:String,_ args:[String],_ apply:@escaping(Any)->Void) {
+        runner.start(slot,title:title,script:script,arguments:args) { result in
+            if let message = (result as? Row)?["uiError"] as? String { error = message; showError = true }
+            else { apply(result) }
+        }
+    }
+    private func percent(_ value:Any?) -> String { Double(words(value)).map { String(format:"%+.2f%%",$0/100) } ?? "미산출" }
+    private func assets(_ live:Bool) {
+        load(.account,"계좌 평가","trade",[live ? "portfolio" : "overview"]) { balance = $0 as? Row ?? [:] }
+    }
+    private func newsRows() {
+        load(.feeds,"피드 수집 상태","news",["feeds"]) { feeds = $0 as? [Row] ?? [] }
+        load(.history,"분석 이력","news",["history","30"]) { history = $0 as? [Row] ?? [] }
+        load(.scores,"종목 점수","news",["scores"]) { scores = $0 as? [Row] ?? [] }
+    }
+    private func orderRows() {
+        load(.orders,"주문 내역","trade",["orders"]) { orders = $0 as? [Row] ?? [] }
+    }
+    private func toggle(_ slot:TaskSlot,_ title:String,_ script:String) {
+        if runner.active.contains(slot) { runner.stop(slot) }
+        else { runner.start(slot,title:title,script:script,arguments:["watch"]) }
+    }
+    var body:some View {
+        HStack(spacing:0) {
+            VStack(alignment:.leading,spacing:8) {
+                HStack { Image(systemName:"waveform.path.ecg.rectangle.fill").font(.title).foregroundStyle(brandBlue)
+                    Text("뉴스 모의매매").font(.headline) }.padding(.bottom,32)
+                ForEach(Page.allCases,id:\.self) { item in
+                    Button {
+                        page = item
+                    } label:{
+                        HStack { Image(systemName:item.icon).frame(width:22); Text(item.rawValue).fontWeight(.semibold); Spacer() }
+                            .padding(12).foregroundStyle(page == item ? brandBlue : .secondary)
+                            .background(page == item ? brandBlue.opacity(0.11) : .clear,in:RoundedRectangle(cornerRadius:12))
+                    }.buttonStyle(.plain)
+                }
+                Spacer()
+                Button { showLog.toggle() } label:{ Label("작업 기록",systemImage:"clock.arrow.circlepath") }
+                    .buttonStyle(.plain).foregroundStyle(.secondary)
+            }.padding(18).frame(width:182).background(Color(nsColor:.controlBackgroundColor))
+            Divider()
+            if page == .settings { SettingsView(file:runner.paths.feeds,project:runner.paths.project) }
+            else {
+                ScrollView {
+                    VStack(alignment:.leading,spacing:18) {
+                        HStack {
+                            Text(page.rawValue).font(.system(size:32,weight:.bold))
+                            Spacer()
+                            if page == .assets {
+                                Button { assets(true) } label:{ Label("시세로 평가",systemImage:"arrow.clockwise") }
+                                    .disabled(runner.active.contains(.account))
+                            } else {
+                                Button("새로고침") { if page == .news { newsRows() } else { orderRows() } }
+                            }
+                        }.padding(.bottom,4)
+                        switch page { case .assets:accountView; case .news:newsView; case .trade:tradeView; case .settings:EmptyView() }
+                    }.padding(28).frame(maxWidth:1060)
+                }.frame(maxWidth:.infinity)
+            }
+        }
+        .background(canvasColor).tint(brandBlue).frame(minWidth:820,minHeight:550)
+        .onAppear { assets(false) }
+        .onChange(of:symbol) { _ in previewId = ""; plans = []; receipt = [:] }
+        .onChange(of:page) { new in
+            if new == .assets { assets(false) }; if new == .news { newsRows() }; if new == .trade { orderRows() }
+        }
+        .alert("작업을 확인해 주세요",isPresented:$showError){Button("확인") {}} message:{Text(error)}
+        .sheet(isPresented:$showLog) {
+            VStack(alignment:.leading) {
+                HStack { Text("작업 기록").font(.title2.bold()); Spacer(); Button("닫기"){showLog = false} }
+                ScrollView { Text(runner.output.isEmpty ? "아직 실행한 작업이 없습니다." : runner.output)
+                    .font(.system(.caption,design:.monospaced)).textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading) }
+            }.padding(24).frame(width:660,height:440)
+        }
+    }
+    private var accountView:some View {
+        Group {
+            Panel {
+                Label("모의 계좌 총자산",systemImage:"wallet.pass").font(.headline).foregroundStyle(.secondary)
+                Text(balance.isEmpty ? "조회 중" : money(balance["equityWon"])).font(.system(size:43,weight:.bold)).monospacedDigit()
+                Divider()
+                HStack { Metric(title:"현금",value:money(balance["cashWon"])); Metric(title:"주식 평가액",value:money(balance["marketWon"])) }
+            }
+            Panel {
+                HStack { Metric(title:"평가손익",value:money(balance["unrealizedWon"])); Metric(title:"평가수익률",value:percent(balance["returnBp"])); Metric(title:"누적 실현손익",value:money(balance["realizedWon"])) }
+            }
+            Panel {
+                HStack { Text("보유 종목").font(.title3.bold()); Spacer(); Text(clockText(balance["asOf"])).foregroundStyle(.secondary) }
+                let rows = balance["positions"] as? [Row] ?? []
+                if rows.isEmpty { EmptyLine(icon:"tray",message:balance.isEmpty ? "계좌를 읽고 있습니다." : "보유 중인 종목이 없습니다.") }
+                ForEach(rows.indices,id:\.self) { i in
+                    let row = rows[i]
+                    HStack { VStack(alignment:.leading) {Text(words(row["name"])).bold(); Text(words(row["symbol"])+" · "+words(row["shares"])+"주").foregroundStyle(.secondary)}
+                        Spacer(); VStack(alignment:.trailing) {Text(money(row["valueWon"])).bold(); Text("평가손익 "+money(row["unrealizedWon"])+" · "+percent(row["returnBp"]))} }
+                    Text("평균단가 "+money(row["averageCostWon"])+" · 현재가 "+money(row["priceWon"])+" · "+clockText(row["priceAt"])).font(.caption).foregroundStyle(.secondary)
+                    if let why = row["reason"] as? String { Text(why).font(.caption).foregroundStyle(.secondary) }
+                    if i < rows.count-1 { Divider() }
+                }
+            }
+        }
+    }
+    private var newsView:some View {
+        Group {
+            Panel {
+                HStack {
+                    Text("뉴스 수집").font(.title3.bold()); Spacer()
+                    Button("한 번 분석") { load(.news,"뉴스 수집 및 분석","news",["run","3"]) { _ in newsRows() } }
+                        .disabled(runner.active.contains(.news))
+                    Button(runner.active.contains(.news) ? "수집 중지" : "자동 수집") { toggle(.news,"뉴스 자동 수집","news") }.buttonStyle(.borderedProminent)
+                }
+            }
+            Panel {
+                Text("피드 상태").font(.title3.bold())
+                if feeds.isEmpty { EmptyLine(icon:"antenna.radiowaves.left.and.right",message:"등록된 피드가 없습니다.") }
+                ForEach(feeds.indices,id:\.self) { i in
+                    let feed = feeds[i]
+                    HStack { Text(words(feed["publisher"])).bold(); Spacer(); Text("마지막 수집 "+clockText(feed["last_success"])).foregroundStyle(.secondary) }
+                    if let failure = feed["error"] as? String { Text(failure+" · 자동 수집 재시도 "+clockText(feed["retry"])).font(.caption) }
+                }
+            }
+            Panel {
+                Text("최근 24시간 종목 점수").font(.title3.bold())
+                if scores.isEmpty { EmptyLine(icon:"chart.bar",message:"표시할 유효 신호가 없습니다.") }
+                ForEach(scores.indices,id:\.self) { i in
+                    let row = scores[i]
+                    HStack { Text(words(row["name"],words(row["symbol"]))).bold(); Text(stateText(row["band"])).foregroundStyle(brandBlue); Spacer()
+                        Text(String(format:"%+.2f",row["mean"] as? Double ?? 0)).monospacedDigit(); Text("근거 "+words(row["count"])+"건").foregroundStyle(.secondary) }
+                }
+            }
+            Panel {
+                Text("분석 이력").font(.title3.bold())
+                if history.isEmpty { EmptyLine(icon:"newspaper",message:"아직 수집된 기사가 없습니다.") }
+                ForEach(history.indices,id:\.self) { i in
+                    let row = history[i]
+                    DisclosureGroup {
+                        VStack(alignment:.leading,spacing:6) {
+                            let analysis = row["analysis"] as? Row ?? [:]
+                            Text(words(analysis["summary"],words(row["error"],"분석 결과 대기 중")))
+                            ForEach(Array((analysis["signals"] as? [Row] ?? []).enumerated()),id:\.offset) { _, signal in
+                                Text(words(signal["symbol"])+" · "+words(signal["status"])+" · "+words(signal["quote"]))
+                            }
+                            if let url = URL(string:words(row["url"])), ["http","https"].contains(url.scheme ?? "") { Link("기사 원문",destination:url) }
+                        }.textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading).padding(8)
+                    } label:{ VStack(alignment:.leading) { Text(words(row["title"])).fontWeight(.medium)
+                        Text(stateText(row["state"])+" · "+clockText(row["published"])).font(.caption).foregroundStyle(.secondary) } }
+                    if i<history.count-1 { Divider() }
+                }
+            }
+        }
+    }
+    @ViewBuilder private var receiptView:some View {
+        let order = receiptDetail["order"] as? Row ?? [:]
+        if let text = order["context"] as? String, let data = text.data(using:.utf8),
+           let context = (try? JSONSerialization.jsonObject(with:data)) as? Row {
+            let code = words(order["symbol"])
+            let quote = (context["marks"] as? Row)?[code] as? Row
+            Text("체결 기준 시세  "+clockText(quote?["timestamp"])+" · "+money(quote?["lastPrice"]))
+            if let plan = context["plan"] as? Row, let signals = (plan["score"] as? Row)?["signalIds"] as? [String] {
+                Text("근거 신호  "+signals.joined(separator:", ")).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        let entries = receiptDetail["events"] as? [Row] ?? []
+        ForEach(entries.indices,id:\.self) { i in
+            let entry = entries[i]
+            let detail = entry["details"] as? Row ?? [:]
+            Text(clockText(entry["at"])+" · "+stateText(entry["state"])).font(.caption)
+            if let after = detail["after"] as? Row, let before = detail["before"] as? Row {
+                Text("현금  "+money(before["cashWon"])+" → "+money(after["cashWon"]))
+                let code = words((receiptDetail["order"] as? Row)?["symbol"])
+                Text("보유  "+words((before["positions"] as? Row)?[code],"0")+"주 → "+words((after["positions"] as? Row)?[code],"0")+"주")
+                Text("이번 체결  "+words(detail["delta"])+"주 · "+money(detail["amount"])+" · 실현손익 "+money(detail["realizedWon"]))
+                if detail["costPolicy"] != nil { Text("체결 후 평가손익 "+money(detail["unrealizedWon"])+" · 모의 수수료·세금 0원").font(.caption) }
+            }
+        }
+    }
+    private var tradeView:some View {
+        Group {
+            Panel {
+                HStack { Text("주문 미리보기").font(.title3.bold()); Spacer()
+                    Button("예제 보기") { load(.lookup,"예제 미리보기","preview",["demo"]) { draft = [:]; previewId = ""; plans = $0 as? [Row] ?? [] } }
+                }
+                HStack {
+                    TextField("종목 코드 6자리",text:$symbol).textFieldStyle(.roundedBorder).frame(maxWidth:170)
+                    Button("미리보기") {
+                        let requested = ticker
+                        load(.lookup,"실행용 미리보기","trade",["draft",requested]) { r in
+                            guard ticker == requested else { return }
+                            draft = r as? Row ?? [:]; plans = (draft["plan"] as? Row).map{[$0]} ?? []
+                            previewId = draft["state"] as? String == "READY" ? words(draft["id"],"") : ""
+                        }
+                    }.buttonStyle(.borderedProminent).disabled(!valid || runner.active.contains(.lookup))
+                    Button("현재가 조회") {
+                        let requested = ticker
+                        load(.lookup,"현재가 조회","preview",["live",requested]) { r in
+                            guard ticker == requested else { return }
+                            draft = [:]; previewId = ""; plans = (r as? Row)?["previews"] as? [Row] ?? []
+                        }
+                    }.disabled(!valid || runner.active.contains(.lookup))
+                }
+                ForEach(plans.indices,id:\.self) { i in
+                    let p = plans[i]
+                    Divider()
+                    HStack { Text(words(p["symbol"])+" · "+stateText(p["action"])).bold(); Spacer(); Text(words(p["orderShares"])+"주 · "+money(p["orderWon"])).bold() }
+                    let bp = Double(words(p["targetBp"]))
+                    Text("목표 비중 "+(bp.map{String(format:"%.2f%%",$0/100)} ?? "미산출")+" · 현재가 "+money((p["priceWon"] as? String) ?? (p["brokerQuote"] as? Row)?["lastPrice"] as? String)).foregroundStyle(.secondary)
+                    if let reason = p["reason"] as? String { Text(reason) }
+                    if let limits = p["bindingLimits"] as? [String], !limits.isEmpty { Text(limits.joined(separator:" · ")).font(.caption) }
+                }
+                if !previewId.isEmpty {
+                    Button("미리본 모의 주문 실행") {
+                        load(.detail,"모의 주문 실행","trade",["execute",previewId]) { value in
+                            receipt = value as? Row ?? [:]; previewId = ""; orderRows()
+                        }
+                    }.buttonStyle(.borderedProminent).disabled(runner.active.contains(.detail) || runner.active.contains(.lookup))
+                }
+                if !receipt.isEmpty { Text("주문 상태  "+stateText(receipt["state"])+"  "+words(receipt["failure"] ?? receipt["error"],"")).font(.headline) }
+            }
+            Panel {
+                HStack { Text("자동 모의매매").font(.title3.bold()); Spacer()
+                    Button(runner.active.contains(.trade) ? "자동매매 중지" : "자동매매 시작") { toggle(.trade,"자동 모의매매","trade") }
+                }
+            }
+            Panel {
+                Text("주문 내역").font(.title3.bold())
+                if orders.isEmpty { EmptyLine(icon:"list.bullet.rectangle",message:"아직 접수된 모의 주문이 없습니다.") }
+                ForEach(orders.indices,id:\.self) { i in
+                    let row = orders[i]
+                    DisclosureGroup {
+                        VStack(alignment:.leading){ Text("주문 번호 "+words(row["id"])); Text("주문 "+words(row["shares"])+"주 · 지정가 "+money(row["price"])); Text("누적 체결 "+words(row["filled"])+"주 · "+money(row["won"]))
+                            if let failure = row["error"] as? String { Text(failure) }
+                            Button("체결 영수증") {
+                                let id = words(row["id"])
+                                load(.detail,"체결 영수증","trade",["receipt",id]) { data in receiptDetail = data as? Row ?? [:]; detailedOrder = id }
+                            }
+                            if detailedOrder == words(row["id"]) { receiptView }
+                        }.frame(maxWidth:.infinity,alignment:.leading).textSelection(.enabled)
+                    } label:{ HStack { Text(words(row["symbol"])+" · "+stateText(row["side"])).bold(); Spacer(); Text(stateText(row["state"])) } }
+                }
+            }
+        }
+    }
+}
 @MainActor
 private final class DesktopDelegate: NSObject, NSApplicationDelegate {
     private let runner: JobRunner
@@ -253,11 +484,8 @@ private func launchDesktop() {
     menu.addItem(withTitle: "편집", action: nil, keyEquivalent: "").submenu = edit
     app.mainMenu = menu
 
-    let view = TabView {
-        DashboardView(runner: runner).tabItem { Label("실행", systemImage: "chart.line.uptrend.xyaxis") }
-        SettingsView(file: paths.feeds).tabItem { Label("설정", systemImage: "gear") }
-    }
-    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 730, height: 580),
+    let view = DashboardView(runner: runner)
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1060, height: 730),
                           styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
     window.title = applicationName
     window.contentView = NSHostingView(rootView: view)

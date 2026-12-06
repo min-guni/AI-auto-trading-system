@@ -54,7 +54,7 @@ function selectScore(scores, symbol, asOf) {
   return { ...score, band:scoreBand(score.numerator,score.denominator), signalIds:included.map(item=>item.signalId) };
 }
 
-function markAt(mark, asOf) {
+export function markAt(mark, asOf) {
   if (mark == null) return { reason: '시세 누락' };
   if (mark.currency !== 'KRW') return { reason: '원화 시세 필요' };
   const timestamp = time(mark.timestamp);

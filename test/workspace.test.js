@@ -1,0 +1,93 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {NewsStore} from '../src/adapters/store.js';
+import {OrderEngine} from '../src/engines/trading/orders.js';
+import {portfolio} from '../src/engines/trading/portfolio.js';
+import {checkConnection,invalidateToken} from '../src/adapters/toss.js';
+
+const day = 86400000;
+const at = Date.parse('2026-12-04T01:00:00Z');
+const mark = {lastPrice:'80000',currency:'KRW',timestamp:new Date(at).toISOString()};
+function database(t) {
+  const store = new NewsStore(':memory:'); t.after(()=>store.close()); return store;
+}
+
+test('batch representative prefers the best available input across feeds, then freezes it across batches',t=>{
+  const store = database(t);
+  const feed = {publisher:'A',url:'https://a.example/feed'};
+  const source = {title:'삼성전자 공급 계약',text:'삼성전자가 3조원 규모 공급 계약을 체결했다.',kind:'EXCERPT',
+    url:'https://a.example/1',published:at};
+  const better = {...source,kind:'BODY',url:'https://b.example/1'};
+  const batch = (item,address) => ({feed:{...feed,url:address},items:[item],validators:{etag:null,modified:null},revision:0,at});
+  store.transaction(()=>{
+    const fresh = new Set();
+    store.registerBatch(batch(source,feed.url),fresh);
+    store.registerBatch(batch(better,'https://b.example/feed'),fresh);
+  });
+  store.ingest(feed,[{...better,url:'https://a.example/2'}],{etag:null,modified:null},1,at+10);
+  assert.deepEqual(store.history().map(r=>r.url),[better.url]);
+  store.ingest(feed,[{...better,text:'계약을 정정했다.'}],{etag:null,modified:null},2,at+20);
+  assert.deepEqual(store.history().map(r=>r.version),[2,1]);
+});
+
+test('retention keeps pending input, evidence, hashes and links while removing expired article text',t=>{
+  const store = database(t);
+  const feed = {url:'https://x.example/feed',publisher:'X'};
+  const item = {title:'기사',text:'원문 문장과 설명',url:'https://x.example/a',kind:'BODY',published:at};
+  store.ingest(feed,[item],{etag:null,modified:null},0,at);
+  const job = store.claim(at);
+  store.saveInput(job,{kind:'BODY',text:item.text,status:'OK'},at);
+  assert.equal(store.applyRetention(1,at+day).removed,0);
+  store.finish(job,{signals:[{quote:'원문 문장'}],inputHash:'input-hash'},null,at+1);
+  assert.equal(store.applyRetention(0,at+2*day).removed,0);
+  assert.equal(store.applyRetention(7,at+8*day).removed,1);
+  assert.equal(store.savedInput(job),undefined);
+  assert.equal(store.history()[0].url,item.url);
+  assert.equal(store.history()[0].analysis.signals[0].quote,'원문 문장');
+  assert.equal(store.history()[0].analysis.inputHash,'input-hash');
+  assert.equal(store.db.prepare('SELECT text FROM versions').get().text,'');
+  assert.equal(store.db.prepare('SELECT state FROM analysis_attempts').get().state,'DONE');
+});
+
+test('portfolio values use ledger cost and include realized profit on fully sold holdings',async t=>{
+  const store = database(t), engine = new OrderEngine(store);
+  for (const [i,symbol,side,shares,price] of [
+    ['a','005930','BUY','5','70000'],['b','005930','BUY','15','80000'],
+    ['c','000660','BUY','2','10000'],['d','000660','SELL','2','10500']]) {
+    engine.enqueue({id:i,symbol,side,shares,price}); await engine.advance(i);
+  }
+  const value = await portfolio(store,{prices:async codes=>{assert.deepEqual(codes,['005930']);return {'005930':mark};},now:()=>at});
+  assert.equal(value.positions[0].averageCostWon,77500n);
+  assert.equal(value.unrealizedWon,50000n);
+  assert.equal(value.returnBp,323n);
+  assert.equal(value.realizedWon,1000n);
+  assert.equal(value.equityWon,value.cashWon+1600000n);
+  const missing = await portfolio(store,{prices:async()=>({}),now:()=>at});
+  assert.equal(missing.equityWon,null); assert.equal(missing.unrealizedWon,null);
+  assert.equal(missing.realizedWon,1000n); assert.equal(missing.positions[0].reason,'시세 누락');
+});
+
+test('key verification validates a KRW quote, distinguishes market hours and never returns auth values',async()=>{
+  const pair = {client_id:'fake-id',client_secret:'fake-secret'};
+  let markValue = {...mark}, tokens = 0;
+  const fetcher = async url=>new URL(url).pathname === '/oauth2/token' ?
+    (tokens++,Response.json({token_type:'Bearer',access_token:'fake-token',expires_in:120})) :
+    Response.json({result:[{...markValue,symbol:'005930'}]});
+  const options = {now:()=>at,fetcher,session:async()=>({start:at-1000,end:at+1000})};
+  const ready = await checkConnection(pair,options);
+  assert.equal(ready.status,'연결됨 · 주문용 시세 확인'); assert.doesNotMatch(JSON.stringify(ready),/fake/);
+  markValue.timestamp = null;
+  assert.equal((await checkConnection(pair,options)).status,'연결됨 · 주문용 시세 대기');
+  assert.equal(tokens,1); invalidateToken(fetcher);
+  await checkConnection(pair,{...options,session:async()=>null}); assert.equal(tokens,2);
+  markValue.currency = 'USD'; await assert.rejects(checkConnection(pair,options),/현재가/);
+});
+
+test('invalidating an in-flight token prevents its late response from completing key verification',async()=>{
+  let deliver;
+  const fetcher = () => new Promise(resolve=>{deliver=resolve;});
+  const result = checkConnection({client_id:'fake',client_secret:'fake'},{fetcher});
+  invalidateToken(fetcher);
+  deliver(Response.json({token_type:'Bearer',access_token:'unused',expires_in:1000}));
+  await assert.rejects(result,/변경/);
+});

@@ -169,7 +169,11 @@ export class OrderEngine {
       this.db.prepare('UPDATE paper_account SET cash_won=?,positions=? WHERE id=1').run(after.cashWon,json(after.positions));
       this.db.prepare('INSERT INTO trade_costs VALUES(?,?,?) ON CONFLICT(symbol) DO UPDATE SET cost=excluded.cost,realized=excluded.realized')
         .run(order.symbol,String(nextCost),String(realized+profit));
-      this.event(order.id,status,{ delta,amount,before,after,costWon:nextCost,realizedWon:profit });
+
+      this.event(order.id,status,{delta,amount,before,after,costWon:nextCost,realizedWon:profit,
+        averageCostWon:shares ? (nextCost+shares/2n)/shares : 0n,
+        unrealizedWon:shares*amount/delta-nextCost,realizedTotalWon:realized+profit,
+        costPolicy:'PAPER_ZERO_V1',feeWon:0n,taxWon:0n});
     } else if (status !== order.state) this.event(order.id,status,{reason:report.reason});
     this.db.prepare('UPDATE trade_orders SET state=?,filled=?,won=?,owner=NULL,lease=0,due=?,failures=0,error=? WHERE id=?')
       .run(status,String(qty),String(total),this.now()+1000,report.reason ?? null,order.id);

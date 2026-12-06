@@ -1,4 +1,4 @@
-import { pollFeed, digest } from './feed.js';
+import { readFeed, digest } from './feed.js';
 import { dictionaryVersion, mentionedSectors } from '../engines/analysis/sectors.js';
 import { verify, verifyWithReview } from '../engines/analysis/score.js';
 import { analyzeWithCodex, reviewWithCodex } from '../adapters/codex.js';
@@ -52,10 +52,18 @@ export async function analyzePending(store, stocks, {
 }
 
 export async function collect(store, feeds, options) {
-  const results = [];
+  const batches = [];
   for (const feed of feeds) {
-    try { results.push({ feed:feed.url, ...await pollFeed(store,feed,options) }); }
-    catch (error) { results.push({ feed:feed.url, error:error.cause?.code ?? error.message }); }
+    try { batches.push(await readFeed(store,feed,options)); }
+    catch (error) { batches.push({ error:error.cause?.code ?? error.message }); }
   }
-  return results;
+  return store.transaction(()=>{
+    const newEvents = new Set();
+    return batches.map((batch,i)=>{
+      const url = feeds[i].url;
+      const result = batch.items ? store.registerBatch(batch,newEvents) : batch;
+      store.feedResult(url,(options?.now ?? Date.now)(),result.error);
+      return {feed:url,...result};
+    });
+  });
 }

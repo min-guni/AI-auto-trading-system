@@ -4,9 +4,11 @@ import { dirname, join } from 'node:path';
 import { NewsStore } from '../adapters/store.js';
 
 export const loadJSON = async path => JSON.parse(await readFile(path, 'utf8'));
+import {profile} from '../application/profile.js';
+export {profile};
 const defaultConfig = new URL('../../config/news.json', import.meta.url);
 export function newsConfigPaths() {
-  const custom = process.env.NEWS_CONFIG;
+  const custom = profile.getStore() ? profile.getStore().config : process.env.NEWS_CONFIG;
   return { base: custom || defaultConfig, editable: custom || join(homedir(), 'Library', 'Application Support', 'news-paper-trading', 'feeds.json') };
 }
 

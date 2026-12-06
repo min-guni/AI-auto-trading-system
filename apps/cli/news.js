@@ -1,23 +1,30 @@
+import {pathToFileURL} from 'node:url';
+import {runCLI} from '../../src/application/client.js';
 import { readFile } from 'node:fs/promises';
-import { setTimeout as delay } from 'node:timers/promises';
 import { publisherReader } from '../../src/adapters/publisher.js';
 import { loadJSON, loadNewsConfig, openNewsStore } from '../../src/news/runtime.js';
 import { collect, analyzePending } from '../../src/news/engine.js';
 import { loadUniverse } from '../../src/news/universe.js';
 
 const resource = path => new URL('../../'+path,import.meta.url);
-const print = data => console.log(JSON.stringify(data,null,2));
-async function main() {
-  const command = process.argv[2] ?? 'help';
-  if (!['collect','analyze','run','watch','scores','universe','history','reanalyze','unblock','demo'].includes(command)) {
-      console.log('npm run news -- collect | analyze | run | watch | scores | universe | history [COUNT] | reanalyze EVENT | unblock | demo');
-    if (command !== 'help') process.exitCode = 1;
-    return;
+const print = value => ({value});
+export async function news(args) {
+  const command = args[0] ?? 'help';
+  if (!['collect','analyze','run','watch','scores','universe','history','reanalyze','unblock','demo','retention','feeds'].includes(command)) {
+    const help = 'news -- collect | analyze | run | watch | scores | universe | history [건수] | reanalyze 사건 | unblock | feeds | retention [일수] | demo';
+    if (command === 'help') return print(help);
+    throw new Error(help);
   }
-  const limit = Number(process.argv[3] ?? 10);
-  if (!Number.isSafeInteger(limit) || limit < 1) throw new Error('분석 건수는 양의 정수여야 합니다.');
+  const limit = Number(args[1] ?? 10);
+  if (!Number.isSafeInteger(limit) || limit < (command === 'retention' ? 0 : 1)) throw new Error('분석 건수는 양의 정수여야 합니다.');
   const store = await openNewsStore(command === 'demo' ? ':memory:' : undefined);
   try {
+    if (command === 'feeds') {
+      const config = await loadNewsConfig();
+      const status = store.db.prepare('SELECT last_success,attempted,retry,error FROM feed_health WHERE url=?');
+      return print(config.feeds.map(({url,publisher})=>({url,publisher,...status.get(url)})));
+    }
+    if (command === 'retention') return print(args[1] === undefined ? {days:store.retentionDays()} : store.applyRetention(limit));
     if (command === 'demo') {
       const now = () => Date.parse('2026-12-04T01:00:00Z');
       const feed = { publisher:'가상',url:'https://example.org/feed' };
@@ -33,43 +40,28 @@ async function main() {
     }
     if (command === 'scores') {
       const { stocks,sectors } = await loadUniverse(store,await loadNewsConfig());
-      return print(store.scores(Date.now(),stocks,sectors));
+      return print(store.scores(Date.now(),stocks,sectors).map(row=>({...row,name:stocks[row.symbol]?.[0] ?? row.symbol})));
     }
-    if (command === 'history') return print(store.history(process.argv[3] ? limit : undefined));
+    if (command === 'history') return print(store.history(args[1] ? limit : undefined));
     if (command === 'reanalyze') {
-      if (!process.argv[3]) throw new Error('사건 ID가 필요합니다.');
+      if (!args[1]) throw new Error('사건 ID가 필요합니다.');
       return print({ event:limit,version:store.reanalyze(limit) });
     }
     if (command === 'unblock') return print({ requeued:store.unblock() });
-    let feedKey, readArticle;
-    do {
-      const config = await loadNewsConfig();
-      const nextKey = JSON.stringify(config.feeds);
-      if (feedKey !== nextKey) {
-        feedKey = nextKey;
-        readArticle = publisherReader(config.feeds);
-      }
-      let failed = false;
-      if (command !== 'analyze') {
-        const rows = await collect(store,config.feeds);
-        print(rows);
-        failed = rows.some(row => row.error);
-      }
-      if (command !== 'collect') {
-        try {
-          const { stocks,sectors } = await loadUniverse(store, config);
-          const jobs = await analyzePending(store,stocks,{ limit,readArticle,topics:sectors });
-          print(jobs);
-          failed ||= jobs.some(job => job.error);
-        } catch (error) {
-          if (command !== 'watch') throw error;
-          console.error(error.message);
-          failed = true;
-        }
-      }
-      if (command === 'watch') await delay(300000);
-      else if (failed) process.exitCode = 1;
-    } while (command === 'watch');
+    const config = await loadNewsConfig();
+    const rows = command === 'analyze' ? [] : await collect(store,config.feeds);
+    const jobs = [];
+    if (command !== 'collect') {
+      const {stocks,sectors} = await loadUniverse(store,config);
+      jobs.push(...await analyzePending(store,stocks,{limit,readArticle:publisherReader(config.feeds),topics:sectors}));
+    }
+    if (store.retentionDays()) store.applyRetention();
+    return {value:command === 'collect' ? rows : command === 'analyze' ? jobs : {feeds:rows,jobs},
+      failed:[...rows,...jobs].some(row=>row.error)};
   } finally { store.close(); }
 }
-main().catch(error => { console.error(error.message); process.exitCode=1; });
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const args = process.argv.slice(2);
+  const task = args[0] === 'demo' ? news(args).then(result=>console.log(JSON.stringify(result.value,(_,v)=>typeof v === 'bigint' ? String(v) : v,2))) : runCLI('news',args);
+  task.catch(error=>{console.error(error.message);process.exitCode=1;});
+}

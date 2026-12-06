@@ -28,6 +28,10 @@ export class NewsStore {
         text TEXT NOT NULL, kind TEXT NOT NULL, url TEXT NOT NULL, published INTEGER, signature TEXT NOT NULL,
         state TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, ready INTEGER NOT NULL DEFAULT 0,
         owner TEXT, lease INTEGER, analysis TEXT, error TEXT, PRIMARY KEY(event,version));
+      CREATE TABLE IF NOT EXISTS feed_health(url TEXT PRIMARY KEY,last_success INTEGER,attempted INTEGER,retry INTEGER,error TEXT);
+      CREATE TABLE IF NOT EXISTS analysis_attempts(event INTEGER,version INTEGER,owner TEXT PRIMARY KEY,
+        started INTEGER NOT NULL,finished INTEGER,state TEXT,error TEXT);
+      CREATE TABLE IF NOT EXISTS retention(id INTEGER PRIMARY KEY CHECK(id=1), days INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS by_created ON events(created);
     `);
   }
@@ -58,16 +62,17 @@ export class NewsStore {
   }
   checkpoint(url) { return this.db.prepare('SELECT * FROM feeds WHERE url=?').get(url); }
   ingest(feed, items, validators, revision, now) {
-    return this.transaction(() => {
-      if ((this.checkpoint(feed.url)?.revision ?? 0) !== revision) return { superseded: true, articles: 0 };
-      let articles = 0;
-      for (const item of items) articles += this.register(feed, item, now);
-      this.db.prepare('INSERT OR REPLACE INTO feeds VALUES(?,?,?,?)')
-        .run(feed.url, validators.etag, validators.modified, revision + 1);
-      return { articles };
-    });
+    return this.transaction(()=>this.registerBatch({feed,items,validators,revision,at:now}, new Set()));
   }
-  register(feed, item, now) {
+  registerBatch({feed,items,validators,revision,at}, newEvents) {
+    if ((this.checkpoint(feed.url)?.revision ?? 0) !== revision) return { superseded:true,articles:0 };
+    let articles = 0;
+    for (const item of items) articles += this.register(feed,item,at,newEvents);
+    this.db.prepare('INSERT OR REPLACE INTO feeds VALUES(?,?,?,?)')
+      .run(feed.url,validators.etag,validators.modified,revision+1);
+    return { articles };
+  }
+  register(feed, item, now, newEvents = new Set()) {
     const db = this.db;
     const keys = ['url:' + item.url];
     if (item.guid) keys.push(JSON.stringify([feed.publisher, item.guid]));
@@ -90,12 +95,23 @@ export class NewsStore {
       const match = candidates.find(candidate => sameReport(candidate,item));
       event = match?.id ?? Number(db.prepare('INSERT INTO events(version,created) VALUES(0,?)').run(now).lastInsertRowid);
       article = Number(db.prepare('INSERT INTO articles(event,url,last_hash) VALUES(?,?,?)').run(event,item.url,hash).lastInsertRowid);
+      if (!match) newEvents.add(event);
+      if (match && newEvents.has(event)) {
+        const first = db.prepare('SELECT * FROM versions WHERE event=? AND version=1').get(event);
+        const quality = row => [Number(row.published !== null),Number(row.kind === 'BODY'),row.text.trim().length];
+        const a = quality(item), b = quality(first);
+        const difference = a.map((value,i)=>value-b[i]).find(value=>value !== 0);
+        if (difference > 0 && db.prepare('SELECT version FROM events WHERE id=?').get(event).version === 1) {
+          db.prepare('UPDATE versions SET title=?,text=?,kind=?,url=?,published=?,signature=?,state=? WHERE event=? AND version=1')
+            .run(item.title,item.text,item.kind,item.url,item.published,signature,item.published === null ? 'READ_ONLY' : 'PENDING',event);
+        }
+      }
       if (match) db.prepare('INSERT INTO seen VALUES(?,?)').run(article, hash);
     }
     for (const key of keys) db.prepare('INSERT OR IGNORE INTO identities VALUES(?,?)').run(key,article);
     db.prepare('INSERT OR IGNORE INTO sources VALUES(?,?)').run(feed.url,article);
     if (!db.prepare('INSERT OR IGNORE INTO seen VALUES(?,?)').run(article, hash).changes) return 0;
-    const representative = db.prepare('SELECT MIN(id) AS id FROM articles WHERE event=?').get(event).id;
+    const representative = db.prepare(`SELECT a.id FROM versions v JOIN identities i ON i.key=('url:'||v.url) JOIN articles a ON a.id=i.article WHERE v.event=? ORDER BY v.version DESC LIMIT 1`).get(event)?.id ?? article;
     if (article !== representative) {
       db.prepare('INSERT INTO source_changes VALUES(?,?,?)').run(article,hash,JSON.stringify(item));
       // A syndicated source can flag a correction for review, but cannot replace the representative.
@@ -132,7 +148,11 @@ export class NewsStore {
         ((v.state IN ('PENDING','RETRY_WAIT') AND v.ready<=?) OR (v.state='RUNNING' AND v.lease<=?))
         ORDER BY v.published DESC,v.event LIMIT 1`).get(now-day,now,now,now);
       if (!job) return;
+      this.db.prepare("UPDATE analysis_attempts SET state='LEASE_EXPIRED',finished=? WHERE finished IS NULL AND event=? AND version=?")
+        .run(now,job.event,job.version);
       job.owner = randomUUID();
+      this.db.prepare("INSERT INTO analysis_attempts(event,version,owner,started,state) VALUES(?,?,?,?,'RUNNING')")
+        .run(job.event,job.version,job.owner,now);
       this.db.prepare("UPDATE versions SET state='RUNNING',owner=?,lease=?,attempts=attempts+1 WHERE event=? AND version=?")
         .run(job.owner,now+180000,job.event,job.version);
       return job;
@@ -172,6 +192,8 @@ export class NewsStore {
       const ready = now + 30000 * 2 ** Math.min(row.attempts - 1, 2) + Math.floor(Math.random()*1000);
       this.db.prepare('UPDATE versions SET state=?,analysis=?,error=?,owner=NULL,lease=NULL,ready=? WHERE event=? AND version=?')
         .run(state,analysis ? JSON.stringify(analysis) : null,failure?.message ?? null,ready,job.event,job.version);
+      this.db.prepare('UPDATE analysis_attempts SET finished=?,state=?,error=? WHERE owner=?')
+        .run(now,state,failure?.message ?? null,job.owner);
       return state;
     });
   }
@@ -219,6 +241,31 @@ export class NewsStore {
         )`)
         .all(now-day,now,dictionary);
       for (const row of rows) this.#newVersion(row.event);
+    });
+  }
+  feedResult(url, at, error) {
+    this.db.prepare(`INSERT INTO feed_health VALUES(?,?,?,?,?) ON CONFLICT(url) DO UPDATE SET
+      last_success=COALESCE(excluded.last_success,last_success),attempted=excluded.attempted,
+      retry=excluded.retry,error=excluded.error`).run(url,error ? null : at,at,at+300000,error ?? null);
+  }
+  retentionDays() {
+    return this.db.prepare('SELECT days FROM retention WHERE id=1').get()?.days ?? 0;
+  }
+  applyRetention(days = this.retentionDays(), now = Date.now()) {
+    if (!Number.isSafeInteger(days) || days < 0 || days > 3650) throw new Error('보관 기간은 0~3650일입니다.');
+    return this.transaction(()=>{
+      this.db.prepare('INSERT OR REPLACE INTO retention VALUES(1,?)').run(days);
+      if (!days) return {days,removed:0};
+      const cutoff = now - days * day;
+      // Keep the whole event while a correction or a retry can still use its source.
+      const expired = `SELECT e.id FROM events e WHERE e.created<=? AND NOT EXISTS
+        (SELECT 1 FROM versions v WHERE v.event=e.id AND
+        (v.published>? OR v.state IN ('PENDING','RUNNING','RETRY_WAIT','BLOCKED')))`;
+      this.db.prepare(`DELETE FROM inputs WHERE event IN (${expired})`).run(cutoff,cutoff);
+      this.db.prepare(`DELETE FROM source_changes WHERE article IN
+        (SELECT id FROM articles WHERE event IN (${expired}))`).run(cutoff,cutoff);
+      const {changes} = this.db.prepare(`UPDATE versions SET text='' WHERE text<>'' AND event IN (${expired})`).run(cutoff,cutoff);
+      return {days,removed:changes};
     });
   }
   unblock() {

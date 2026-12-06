@@ -192,3 +192,18 @@ test('definitive broker rejection releases reservations; mismatched fill identit
   assert.equal((await ctx.engine.advance('o2')).state,'OPEN');
   assert.deepEqual(ctx.store.paperAccount(),{cashWon:'10000000',positions:{}});
 });
+
+test('a durable execution snapshot resumes without contacting the market again',async t=>{
+  const ctx=setup(t);
+  const stocks={'005930':['삼성전자']};
+  const evidence={event:1,version:1,signalId:'1/1/005930',published:initial,score:8000};
+  ctx.store.scores=()=>[{symbol:'005930',band:'POSITIVE',evidence:[evidence]}];
+  const marks={'005930':{lastPrice:'80000',currency:'KRW',timestamp:new Date(initial).toISOString()}};
+  const session={start:initial-1000,end:initial+3600000};
+  const draft=await draftOrder(ctx.engine,'005930',{stocks,market:{prices:async()=>marks}});
+  ctx.store.db.prepare("UPDATE paper_previews SET state='QUOTED',deadline=? WHERE id=?").run(initial+60000,draft.id);
+  ctx.store.db.prepare('INSERT INTO preview_quotes VALUES(?,?)').run(draft.id,JSON.stringify({marks,session,receivedAt:initial,symbols:['005930']}));
+  const result=await executeDraft(ctx.engine,draft.id,{stocks,market:{prices:assert.fail,session:assert.fail}});
+  assert.equal(result.state,'FILLED');
+  assert.equal(JSON.parse(result.context).receivedAt,initial);
+});
