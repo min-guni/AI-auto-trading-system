@@ -6,8 +6,10 @@ import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { OrderEngine } from '../src/engines/trading/orders.js';
 import { runSignals } from '../src/engines/trading/auto.js';
+import { draftOrder, executeDraft } from '../src/engines/trading/previews.js';
 import { paperBroker } from '../src/adapters/paper-broker.js';
 import { NewsStore } from '../src/adapters/store.js';
+import { analyzePending } from '../src/news/engine.js';
 
 const order = { id:'o1',symbol:'005930',side:'BUY',shares:'15',price:'80000' };
 const initial = Date.parse('2026-12-04T10:00:01+09:00');
@@ -109,6 +111,30 @@ test('auto sizes from current scores and quotes, ignores stale data and sends ea
   assert.equal(quotes,2);
 });
 
+test('running the news analysis again for the same input does not repeat an automatic order',async t=>{
+  const ctx=setup(t);
+  const stocks={'005930':['삼성전자']};
+  const quote='삼성전자는 공급계약을 체결했다.';
+  const raw={summary:quote,scope:'STOCK',signals:[{symbol:'005930',direct:true,quote,direction:'POSITIVE',
+    strength:100,confidence:80,reason:'계약 체결',uncertainty:'계약 조건 미상'}]};
+  const feed={url:'https://example.org/rss',publisher:'테스트'};
+  const now=()=>initial;
+  ctx.store.ingest(feed,[{title:quote,text:quote,guid:'a',url:'https://example.org/a',kind:'BODY',published:initial}],
+    {etag:null,modified:null},0,initial);
+  const analyze=()=>analyzePending(ctx.store,stocks,{now,analyze:async()=>({raw,analyzer:'fixture'})});
+  await analyze();
+  let quotes=0;
+  const market={session:async()=>({start:initial-1000,end:initial+61000}),
+    prices:async()=>{quotes++;return {'005930':{lastPrice:'80000',currency:'KRW',timestamp:new Date(initial).toISOString()}};}};
+  const [first]=await runSignals(ctx.engine,stocks,{},market);
+  assert.equal(first.state,'FILLED');
+  ctx.store.reanalyze(1);
+  await analyze();
+  assert.equal(ctx.store.scores(initial,stocks)[0].evidence[0].version,2);
+  assert.deepEqual(await runSignals(ctx.engine,stocks,{},market),[]);
+  assert.equal(quotes,1);
+});
+
 test('an automatic order interrupted before dispatch is rejected after its quote expires',async t=>{
   let submissions=0;
   const ctx=setup(t,{...paperBroker,submit:async o=>{submissions++;return {orderId:o.id};}});
@@ -119,6 +145,43 @@ test('an automatic order interrupted before dispatch is rejected after its quote
   ctx.tick();ctx.tick();
   const [row]=await ctx.engine.resume();
   assert.deepEqual([row.state,row.error,submissions],['REJECTED','STALE_PLAN',0]);
+});
+
+test('saved preview confirms one execution quote and one fill even under concurrent retries',async t=>{
+  const ctx=setup(t);
+  const stocks={'005930':['삼성전자']};
+  const evidence={event:1,version:1,signalId:'1/1/005930',published:initial,score:8000};
+  ctx.store.scores=()=>[{symbol:'005930',band:'POSITIVE',evidence:[evidence]}];
+  await ctx.engine.advance(ctx.engine.enqueue({...order,id:'seed',shares:'5'}).id);
+  let quotes=0;
+  const options={stocks,market:{session:async()=>({start:initial-1000,end:initial+3600000}),
+    prices:async()=>({'005930':{lastPrice:String(++quotes===1?81000:80000),currency:'KRW',timestamp:new Date(initial).toISOString()}})}};
+  const draft=await draftOrder(ctx.engine,'005930',options);
+  assert.equal(draft.state,'READY');
+  const results=await Promise.all(Array.from({length:20},()=>executeDraft(ctx.engine,draft.id,options)));
+  assert.equal(results.filter(row=>row.state==='FILLED').length,1);
+  assert.equal((await executeDraft(ctx.engine,draft.id,options)).state,'FILLED');
+  assert.equal(quotes,2);
+  const filled=ctx.engine.get(draft.id);
+  assert.deepEqual([filled.shares,filled.price,filled.won,ctx.store.paperAccount().cashWon],['15','80000','1200000','8400000']);
+  assert.equal(JSON.parse(filled.context).marks['005930'].lastPrice,filled.price);
+});
+
+test('a stale saved preview makes no execution quote and an interrupted quote request is never resent',async t=>{
+  const ctx=setup(t);
+  const stocks={'005930':['삼성전자']};
+  const evidence={event:1,version:1,signalId:'1/1/005930',published:initial,score:8000};
+  ctx.store.scores=()=>[{symbol:'005930',band:'POSITIVE',evidence:[evidence]}];
+  let quotes=0;
+  const options={stocks,market:{session:async()=>({start:initial-1000,end:initial+3600000}),
+    prices:async()=>{quotes++;return {'005930':{lastPrice:'80000',currency:'KRW',timestamp:new Date(initial).toISOString()}};}}};
+  const stale=await draftOrder(ctx.engine,'005930',options);
+  await ctx.engine.advance(ctx.engine.enqueue({...order,id:'changed',shares:'1'}).id);
+  assert.equal((await executeDraft(ctx.engine,stale.id,options)).failure,'STALE_PLAN');
+  const interrupted=await draftOrder(ctx.engine,'005930',options);
+  ctx.store.db.prepare("UPDATE paper_previews SET state='QUOTING',deadline=? WHERE id=?").run(initial,interrupted.id);
+  assert.equal((await executeDraft(ctx.engine,interrupted.id,options)).failure,'QUOTE_INTERRUPTED');
+  assert.equal(quotes,2);
 });
 
 test('definitive broker rejection releases reservations; mismatched fill identity keeps the order open', async t=>{

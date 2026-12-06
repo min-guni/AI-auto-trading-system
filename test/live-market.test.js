@@ -64,7 +64,11 @@ test('existing 10-stock analyses are reconsidered and a newly covered issuer rea
     assert.deepEqual(Object.keys(candidates), ['0175C0']);
     return { raw, analyzer:'test' };
   };
-  await analyzePending(store,{'005930':['삼성전자']},{now:()=>now,analyze});
+  await analyzePending(store,{'005930':['삼성전자']},{now:()=>now,analyze:async (article,candidates)=>{
+    assert.deepEqual(candidates,{});
+    return {raw,analyzer:'test'};
+  }});
+  assert.equal(store.history()[0].analysis.signals[0].status,'UNSUPPORTED');
   assert.deepEqual(store.scores(now),[]);
   await analyzePending(store,stocks,{now:()=>now,analyze});
   await analyzePending(store,stocks,{now:()=>now,analyze});
@@ -131,6 +135,28 @@ test('quote errors fail closed and an empty live account makes no authentication
   const empty = await livePreview({stocks,scores:[],account:{cashWon:10000000,positions:{}}});
   assert.deepEqual(empty.previews,[]);
   assert.ok(empty.reason);
+});
+
+test('Toss coalesces token issuance, invalidates a denied token and honors the price retry window',async t=>{
+  const keys=['TOSS_ACCESS_TOKEN','TOSS_CLIENT_ID','TOSS_CLIENT_SECRET'];
+  const before=keys.map(key=>process.env[key]);
+  t.after(()=>keys.forEach((key,i)=>{if (before[i] === undefined) delete process.env[key]; else process.env[key]=before[i];}));
+  delete process.env.TOSS_ACCESS_TOKEN;
+  process.env.TOSS_CLIENT_ID='test-id';
+  process.env.TOSS_CLIENT_SECRET='test-secret';
+  let tokens=0, prices=0;
+  const fetcher=async url => {
+    if (new URL(url).pathname === '/oauth2/token') {
+      return Response.json({token_type:'Bearer',access_token:'token-'+ ++tokens,expires_in:120});
+    }
+    return ++prices === 1 ? new Response(null,{status:401}) : new Response(null,{status:429,headers:{'Retry-After':'60'}});
+  };
+  assert.deepEqual(await Promise.all([tossAccessToken(fetcher),tossAccessToken(fetcher)]),['token-1','token-1']);
+  await assert.rejects(tossPrices(['005930'],{fetcher}),/401/);
+  assert.equal(await tossAccessToken(fetcher),'token-2');
+  await assert.rejects(tossPrices(['005930'],{fetcher}),/429/);
+  await assert.rejects(tossPrices(['005930'],{fetcher}),/이후 재시도/);
+  assert.deepEqual([tokens,prices],[2,2]);
 });
 
 test('articleBody microdata excludes captions, scripts and text outside the body', () => {

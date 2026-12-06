@@ -3,6 +3,8 @@ import { promisify } from 'node:util';
 
 const exec = promisify(execFile);
 const origin = 'https://openapi.tossinvest.com';
+const tokenCache = new WeakMap();
+const retryWindows = new WeakMap();
 
 const keychainRead = async account => (await exec('/usr/bin/security',
   ['find-generic-password', '-s', 'news-paper-trading.toss', '-a', account, '-w'])).stdout.trim();
@@ -29,12 +31,27 @@ export async function tossCredentials(env = process.env, read = keychainRead) {
 }
 
 async function request(fetcher, path, options) {
+  const endpoint = path.split('?')[0];
+  const group = endpoint === '/oauth2/token' ? 'AUTH' : endpoint === '/api/v1/prices' ? 'MARKET_DATA' : 'MARKET_INFO';
+  const blockedUntil = retryWindows.get(fetcher)?.get(group);
+  if (blockedUntil > Date.now()) throw new Error('토스증권 '+group+' 조회 제한 · '+new Date(blockedUntil).toISOString()+' 이후 재시도');
   const response = await fetcher(origin + path, {
     ...options, redirect: 'error', signal: AbortSignal.timeout(15000)
   });
   if (!response.ok) {
     const hint = {401:'인증키·토큰 확인',403:'허용 IP·접근 권한 확인',429:'조회 한도 도달'}[response.status];
-    throw new Error('토스증권 ' + path.split('?')[0] + ' HTTP ' + response.status + (hint ? ' · ' + hint : ''));
+    const cachedToken = tokenCache.get(fetcher)?.accessToken;
+    if (response.status === 401 && cachedToken && options.headers?.Authorization === 'Bearer '+cachedToken) tokenCache.delete(fetcher);
+    if (response.status === 429) {
+      const delay = response.headers?.get('retry-after');
+      const until = delay && /^\d+$/u.test(delay) ? Date.now()+Number(delay)*1000 : Date.parse(delay);
+      if (Number.isFinite(until) && until > Date.now()) {
+        const windows = retryWindows.get(fetcher) ?? new Map();
+        windows.set(group,until);
+        retryWindows.set(fetcher,windows);
+      }
+    }
+    throw new Error('토스증권 ' + endpoint + ' HTTP ' + response.status + (hint ? ' · ' + hint : ''));
   }
   return response.json();
 }
@@ -42,12 +59,26 @@ async function request(fetcher, path, options) {
 export async function tossAccessToken(fetcher = fetch) {
   if (process.env.TOSS_ACCESS_TOKEN) return process.env.TOSS_ACCESS_TOKEN;
   const { client_id, client_secret } = await tossCredentials();
-  const body = new URLSearchParams({ grant_type:'client_credentials', client_id, client_secret });
-  const token = await request(fetcher, '/oauth2/token', { method:'POST', body });
-  if (token.token_type !== 'Bearer' || typeof token.access_token !== 'string' || !token.access_token) {
-    throw new Error('토스증권 토큰 응답 오류');
+  const previous = tokenCache.get(fetcher);
+  if (previous?.client_id === client_id && previous.client_secret === client_secret) {
+    if (previous.pending) return previous.pending;
+    if (previous.validUntil > Date.now()) return previous.accessToken;
   }
-  return token.access_token;
+  const current = { client_id,client_secret };
+  current.pending = (async()=>{
+    const body = new URLSearchParams({ grant_type:'client_credentials', client_id, client_secret });
+    const token = await request(fetcher, '/oauth2/token', { method:'POST', body });
+    if (token.token_type !== 'Bearer' || typeof token.access_token !== 'string' || !token.access_token) {
+      throw new Error('토스증권 토큰 응답 오류');
+    }
+    const ttl = Number(token.expires_in);
+    current.validUntil = Date.now() + (Number.isFinite(ttl) && ttl > 0 ? ttl * 1000 - 5000 : 0);
+    current.accessToken = token.access_token;
+    return current.accessToken;
+  })();
+  tokenCache.set(fetcher,current);
+  try { return await current.pending; }
+  finally { current.pending = undefined; }
 }
 
 export async function tossPrices(symbols, { fetcher = fetch, getToken = tossAccessToken } = {}) {

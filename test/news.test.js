@@ -8,6 +8,7 @@ import { NewsStore } from '../src/adapters/store.js';
 import { pollFeed, parseFeed, canonicalUrl } from '../src/news/feed.js';
 import { verify, aggregate } from '../src/engines/analysis/score.js';
 import { analyzePending } from '../src/news/engine.js';
+import { listingSectors } from '../src/engines/analysis/sectors.js';
 
 const file = name => readFileSync(new URL('../'+name,import.meta.url),'utf8');
 const xml = file('fixtures/sample.xml');
@@ -93,6 +94,80 @@ test('reject fabricated quotes, direction contradictions, foreign companies and 
   assert.equal(check({confidence:69}).status,'LOW_CONFIDENCE');
   assert.equal(check({}, {...item,kind:'BODY'}).score,8000);
   assert.throws(()=>check({confidence:0.8}),/INVALID_MODEL_OUTPUT/);
+});
+test('Codex can propose a listed company without a configured alias and only a grounded match is scored',async t=>{
+  const store=open(t);
+  const listed={'005380':['현대자동차'],'005930':['삼성전자']};
+  const articles=[
+    ['삼전(005930)은 신규 공급계약을 체결했다.','005930','VERIFIED'],
+    ['현차는 새 공급계약을 체결했다.','005380','NEEDS_REVIEW'],
+    ['어느상장사(005380)는 흑자 전환했다.','005930','NEEDS_REVIEW'],
+    ['미상장사(999999)는 흑자 전환했다.','999999','UNSUPPORTED']
+  ];
+  ingest(store,articles.map(([text],i)=>({...item,guid:'discovery-'+i,url:feed.url+'/discovery-'+i,
+    title:`기사 ${i}`,text,kind:'BODY'})));
+  const runs=await analyzePending(store,listed,{now:()=>now,analyze:async (article,candidates)=>{
+    assert.deepEqual(candidates,{});
+    const [,symbol]=articles.find(([text])=>text===article.text);
+    return {analyzer:'fixture',raw:{...raw,signals:[{...raw.signals[0],quote:article.text,symbol}]}};
+  }});
+  assert.equal(runs.length,articles.length);
+  const byQuote=new Map(store.history().map(entry=>[entry.analysis.signals[0].quote,entry.analysis.signals[0]]));
+  assert.equal(store.history(1)[0].analysis.signals[0].symbol,'999999');
+  assert.equal(store.history(1).length,1);
+  for (const [quote,symbol,status] of articles) {
+    assert.equal(byQuote.get(quote).symbol,symbol);
+    assert.equal(byQuote.get(quote).status,status);
+  }
+  const [row]=store.scores(now,listed);
+  assert.equal(row.symbol,'005930');
+  assert.equal(row.evidence[0].identity,'QUOTED_TICKER');
+  assert.equal(store.scores(now,listed).length,1);
+});
+test('an explicit ticker cannot override a conflicting company name',()=>{
+  const text='현대차(005930)는 공급계약을 체결했다.';
+  assert.equal(check({quote:text},{...item,text}).status,'NEEDS_REVIEW');
+});
+test('article context identifies previously skipped companies and service sectors without a name, ticker or event keyword match',async t=>{
+  const store=open(t);
+  const title='갤럭시 스마트폰을 만드는 회사';
+  const event='이 회사가 2조 원 규모의 자사주 매입을 결정했다.';
+  const sector='국내 손보사의 자동차보험 손해율이 5%포인트 낮아지며 비용 부담이 개선됐다.';
+  const wrong='그 회사는 인허가를 철회했다.';
+  const listed={'005930':['삼성전자'],'000810':['삼성화재'],'005380':['현대자동차']};
+  const topics=listingSectors([['000810','삼성화재','KOSPI','손해 보험업','자동차보험']]);
+  const inputs=[
+    [title,event,'삼성전자',true,event,'SUPPORTED',title],
+    ['손보 업계 지표',sector,'손해 보험업',false,sector,'SUPPORTED',sector],
+    ['인가 소식',wrong,'005380',true,wrong,'CONTRADICTED',wrong],
+    ['진위 확인','해당 회사는 공장을 짓고 있다.','005380',true,'해당 회사는 공장 20곳을 짓고 있다.','SUPPORTED',wrong]
+  ];
+  ingest(store,inputs.map(([title,text],i)=>({...item,title,text,guid:'context-'+i,url:feed.url+'/context-'+i,kind:'BODY'})));
+  await analyzePending(store,listed,{topics,now:()=>now,analyze:async (article,candidates)=>{
+    assert.deepEqual(candidates,{});
+    const [, ,symbol,direct,quote]=inputs.find(([title])=>title===article.title);
+    return {raw:{scope:direct?'STOCK':'SECTOR',summary:article.text,signals:[{...raw.signals[0],symbol,direct,quote}]},analyzer:'fixture'};
+  },review:async(article,cases)=>{
+    assert.equal(cases.length,1);
+    const [, , , , ,verdict,identityQuote]=inputs.find(([title])=>title===article.title);
+    return {reviews:[{id:cases[0].id,verdict,identityQuote,reason:'기사 문맥을 대조'}]};
+  }});
+  const results=store.scores(now,listed,topics);
+  assert.deepEqual(results.map(row=>[row.symbol,row.mean]),[['005930',0.8],['000810',0.24]]);
+  assert.equal(results[0].evidence[0].identityField,'title');
+  assert.equal(results[1].evidence[0].sector,'sector:kind-industry:손해 보험업');
+  const [fabricated,contradicted]=store.history();
+  assert.equal(fabricated.analysis.signals[0].status,'INSUFFICIENT_EVIDENCE');
+  assert.equal(contradicted.analysis.signals[0].reviewVerdict,'CONTRADICTED');
+});
+test('different wording about the same reported contract merges but a changed counterparty remains separate',t=>{
+  const store=open(t);
+  const source='삼성전자는 네이버와 2조 원 규모의 신규 반도체 장기 공급계약을 체결했다.';
+  const reprint='삼성전자는 네이버와 2조 원 규모의 신규 반도체 장기 공급계약을 체결했다고 밝혔다.';
+  ingest(store,[source,reprint,reprint.replace('네이버','카카오')].map((text,i)=>({...item,
+    title:'삼성전자 장기 공급계약 체결',text,url:feed.url+'/contract-'+i,guid:'contract-'+i})));
+  assert.equal(store.db.prepare('SELECT count(*) AS total FROM articles').get().total,3);
+  assert.equal(store.history().length,2);
 });
 test('both exact integer boundaries are inclusive',()=>{
   for(const [scores,band] of [[[7000,-3000],'POSITIVE'],[[-7000,3000],'NEGATIVE'],[[6999,-3000],'HOLD']]){

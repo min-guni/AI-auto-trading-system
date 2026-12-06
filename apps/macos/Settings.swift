@@ -172,7 +172,7 @@ struct SettingsView: View {
     @State private var keyNotice = ""
 }
 
-#if !SETTINGS_TEST
+#if !SETTINGS_TEST && !DESKTOP_APP
 let app = NSApplication.shared
 app.setActivationPolicy(.regular)
 let menu = NSMenu()

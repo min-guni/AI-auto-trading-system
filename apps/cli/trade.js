@@ -2,14 +2,15 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { loadNewsConfig, openNewsStore } from '../../src/news/runtime.js';
 import { loadUniverse } from '../../src/news/universe.js';
 import { OrderEngine } from '../../src/engines/trading/orders.js';
-import { runSignals } from '../../src/engines/trading/auto.js';
+import { liveMarket, runSignals } from '../../src/engines/trading/auto.js';
+import { draftOrder, executeDraft } from '../../src/engines/trading/previews.js';
 
 const print = value => console.log(JSON.stringify(value,null,2));
 async function main() {
   const [command,...args] = process.argv.slice(2);
-  const arity = {submit:5,receipt:1,account:0,orders:0,resume:0,run:0,watch:0};
+  const arity = {submit:5,draft:1,execute:1,receipt:1,account:0,orders:0,resume:0,run:0,watch:0};
   if (!Object.hasOwn(arity,command) || args.length !== arity[command]) {
-    throw new Error('trade -- submit ID 종목코드 BUY|SELL 수량 지정가 | receipt ID | account | orders | resume | run | watch');
+    throw new Error('trade -- submit ID 종목코드 BUY|SELL 수량 지정가 | draft 종목코드 | execute 미리보기ID | receipt ID | account | orders | resume | run | watch');
   }
   const store = await openNewsStore();
   try {
@@ -26,6 +27,16 @@ async function main() {
       const [id,symbol,side,shares,price] = args;
       engine.enqueue({id,symbol,side,shares,price});
       return print(await engine.advance(id));
+    }
+    if (command === 'draft' || command === 'execute') {
+      if (command === 'execute') {
+        const saved = engine.get(args[0]);
+        if (saved && JSON.parse(saved.context)?.previewId === args[0]) return print(await engine.advance(args[0]));
+      }
+      const config = await loadNewsConfig();
+      const {stocks,sectors} = await loadUniverse(store,config);
+      const options = {stocks,topics:sectors,limits:config.limits,market:liveMarket()};
+      return print(await (command === 'draft' ? draftOrder : executeDraft)(engine,args[0],options));
     }
     do {
       try {

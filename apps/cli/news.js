@@ -10,7 +10,7 @@ const print = data => console.log(JSON.stringify(data,null,2));
 async function main() {
   const command = process.argv[2] ?? 'help';
   if (!['collect','analyze','run','watch','scores','universe','history','reanalyze','unblock','demo'].includes(command)) {
-    console.log('npm run news -- collect | analyze | run | watch | scores | universe | history | reanalyze EVENT | unblock | demo');
+      console.log('npm run news -- collect | analyze | run | watch | scores | universe | history [COUNT] | reanalyze EVENT | unblock | demo');
     if (command !== 'help') process.exitCode = 1;
     return;
   }
@@ -35,7 +35,7 @@ async function main() {
       const { stocks,sectors } = await loadUniverse(store,await loadNewsConfig());
       return print(store.scores(Date.now(),stocks,sectors));
     }
-    if (command === 'history') return print(store.history());
+    if (command === 'history') return print(store.history(process.argv[3] ? limit : undefined));
     if (command === 'reanalyze') {
       if (!process.argv[3]) throw new Error('사건 ID가 필요합니다.');
       return print({ event:limit,version:store.reanalyze(limit) });

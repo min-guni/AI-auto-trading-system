@@ -1,13 +1,17 @@
 import { pollFeed, digest } from './feed.js';
 import { dictionaryVersion, mentionedSectors } from '../engines/analysis/sectors.js';
-import { verify } from '../engines/analysis/score.js';
-import { analyzeWithCodex } from '../adapters/codex.js';
+import { verify, verifyWithReview } from '../engines/analysis/score.js';
+import { analyzeWithCodex, reviewWithCodex } from '../adapters/codex.js';
 import { companyMatcher } from './company_names.js';
 
-export async function analyzePending(store, stocks, { analyze = analyzeWithCodex, limit = 10, now = Date.now, readArticle, topics } = {}) {
+export async function analyzePending(store, stocks, {
+  analyze = analyzeWithCodex, review = analyze === analyzeWithCodex ? reviewWithCodex : undefined,
+  limit = 10, now = Date.now, readArticle, topics
+} = {}) {
   const results = [];
   const mentioned = companyMatcher(stocks);
   const dictionary = dictionaryVersion(stocks,topics);
+  const industries = topics?.filter(topic=>topic.relation === 'KIND_INDUSTRY').map(topic=>topic.name) ?? [];
   store.queueForDictionary(dictionary, now());
   for (let index = 0; index < limit; index++) {
     const job = store.claim(now());
@@ -27,14 +31,16 @@ export async function analyzePending(store, stocks, { analyze = analyzeWithCodex
         const text = job.title + '\n' + input.text;
         const candidates = mentioned(text);
         const sectors = mentionedSectors(text,stocks,topics);
-        if (Object.keys(candidates).length || sectors.length) {
-          article.sectors = sectors.map(({id,name,terms})=>({id,name,terms}));
-          const { raw, analyzer } = await analyze(article,candidates);
-          result = { ...verify(raw,article,candidates,mentioned,sectors,stocks), analyzer };
-        } else {
-          result = { scope:'OTHER', signals:[], summary:'입력에서 상장사명·별칭 또는 등록된 사업 분야를 찾지 못함', analyzer:'name-match' };
-        }
-        Object.assign(result, { contract:2, source:input.status, kind:input.kind, dictionary,
+        article.sectors = sectors.map(({id,name,terms})=>({id,name,terms}));
+        article.industries = industries;
+        if (!store.renew(job,now())) throw new Error('LEASE_LOST');
+        const { raw, analyzer } = await analyze(article,candidates);
+        const reviewed = review ? await verifyWithReview(raw,article,stocks,(input,cases)=>{
+          if (!store.renew(job,now())) throw new Error('LEASE_LOST');
+          return review(input,cases);
+        },topics) : verify(raw,article,stocks,mentioned,sectors);
+        result = { ...reviewed, analyzer };
+        Object.assign(result, { contract:3, source:input.status, kind:input.kind, dictionary,
           inputHash:digest(JSON.stringify([job.title,input.kind,input.text])) });
       }
     } catch (error) { failure = error; }

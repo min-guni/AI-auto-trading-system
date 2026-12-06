@@ -4,6 +4,16 @@ macOS에서 RSS 뉴스를 수집하고 Codex로 기사 근거를 분석해 국�
 
 ## 1. 설치와 첫 실행
 
+### macOS 앱으로 열기
+
+`news-paper-trading-mac.zip`을 Finder에서 풀고 **뉴스 모의매매.app**을 더블클릭한다. 앱은 Apple Silicon과 Intel의 macOS 13 이상을 대상으로 한다. 아래 표의 Node.js와 Python 3가 설치되어 있어야 하며, 실제 분석에는 Codex CLI 로그인, 시세 조회에는 토스 인증키가 필요하다. Finder에서 시작한 앱은 일반적인 Node.js 설치 위치인 `/opt/homebrew/bin`, `/usr/local/bin`과 시스템 경로에서 실행 도구를 찾는다.
+
+- **실행** 탭에서 **예제 미리보기**로 매수·매도·관망을 확인한다. 실제로 실행할 때는 뉴스 수집·분석, 종목 점수 조회, 시세 미리보기, 자동 모의매매, 잔고·주문 내역을 이곳에서 열 수 있다.
+- **설정** 탭에서 뉴스 RSS와 토스 인증키를 관리한다. 앱과 터미널 명령은 기본적으로 같은 DB와 RSS 설정, 키체인을 사용한다. 창을 닫으면 앱에서 시작한 반복 실행도 중지된다.
+- 소스에서 앱을 직접 빌드하려면 Mac에서 `npm run package:mac`을 실행한다. 결과는 `dist/news-paper-trading-mac.zip`이다. 이 빌드는 로컬 실행용으로 서명된다. 다른 Mac으로 배포하는 정식 릴리스에는 Apple Developer ID 서명과 공증이 필요하다. [Apple의 macOS 배포 안내](https://developer.apple.com/macos/distribution/)
+
+### 터미널에서 실행하기
+
 프로젝트 폴더를 준비한다. ZIP으로 받았다면 Finder에서 압축을 풀고, 터미널에서 압축을 푼 폴더로 이동한다. 아래는 다운로드 폴더에서 풀었을 때의 예시다. 폴더 이름은 실제 이름에 맞춘다.
 
 ```sh
@@ -16,7 +26,7 @@ ls package.json
 | Node.js 22.13 이상과 npm | 터미널 명령과 내장 SQLite 실행 |
 | Python 3 | RSS·Atom XML, 기사 HTML, KRX 상장법인 목록 읽기 |
 | Apple 명령줄 개발 도구의 Swift | macOS 설정 창과 관련 테스트 실행 |
-| Codex CLI 0.144.6과 ChatGPT 로그인 | 실제 기사 분석 |
+| 도구 제한 옵션을 지원하는 Codex CLI와 ChatGPT 로그인 | 실제 기사 분석 |
 | 토스증권 Open API 인증키 | 현재가 미리보기와 자동 모의매매 |
 
 `node --version`, `npm --version`, `python3 --version`으로 설치 여부를 확인한다. Swift 개발 도구가 없다면 `xcode-select --install`을 실행한다. 프로젝트의 Node.js 코드는 내장 모듈을 사용하므로 프로젝트 폴더에서 별도 `npm install`은 필요 없다. [Node.js 공식 다운로드](https://nodejs.org/en/download)
@@ -46,7 +56,7 @@ codex login
 codex login status
 ```
 
-분석기는 `codex-cli 0.144.6`과 ChatGPT 로그인을 확인한다. 모델은 CLI가 현재 계정에서 선택하는 기본 모델을 사용한다. 프로젝트는 모델을 고정하지 않으며 분석 실행 시 개인 Codex 설정을 건너뛴다. [Codex CLI 공식 안내](https://developers.openai.com/codex/cli)
+위 명령은 확인에 사용한 CLI 버전을 설치한다. 분석기는 설치 버전의 도구 차단 옵션과 ChatGPT 로그인을 실행 전에 검사한다. 모델은 현재 계정에서 CLI가 선택하는 기본 모델을 사용하며, 분석 실행 시 개인 Codex 설정을 건너뛴다. [Codex CLI 공식 안내](https://developers.openai.com/codex/cli)
 
 ### 뉴스 RSS와 토스 인증키 입력
 
@@ -74,8 +84,12 @@ npm run preview -- live 005930
 
 기본 사전은 KRX KIND의 코스피·코스닥·코넥스 상장법인과 대표 종목 코드를 사용한다. 한국 날짜 기준 하루 한 번 목록을 갱신한다. 설정의 `aliases`에 기사에서 쓰는 회사 별칭을 추가할 수 있다. 사용자 설정에 `stocks`가 있으면 해당 종목 사전으로 대체한다. [KRX 상장법인목록](https://kind.krx.co.kr/corpgeneral/corpList.do?method=loadInitPage)
 
-- **회사 직접 신호**는 회사의 공급계약·수주·실적 등 지원하는 사건을 기사 인용으로 검증한다. 사건의 정수 점수는 `방향(−1, 0, +1) × 강도(0~100) × 유효 신뢰도(70~100)`다. 발췌만 사용하면 유효 신뢰도는 최대 75다.
-- **섹터 신호**는 특정 제품 전체의 수요·주문·발주 증감이 원문에서 확인될 때 해당 제품 공급사에 반영한다. 공급 관계는 KIND 제조업체 주요제품과 [기업 제품 자료 목록](config/sectors.json)에서 가져온다. 예를 들어 HBM 주문 증가 신호가 +0.80이면 **가중치 30%**를 적용해 삼성전자와 SK하이닉스에 각각 +0.24를 반영한다. 제품 언급, 주가 변동, 전망만 있는 기사에는 섹터 점수가 붙지 않는다.
+운영 모드에서는 발행 시각과 본문 또는 발췌가 있는 대기 기사를 Codex가 읽는다. 회사명·업종 단어·정해진 사건 표현의 일치 여부로 분석 대상을 고르지 않는다. `aliases`는 자주 쓰는 표기를 후보 단서로 등록하는 선택 설정이다. 예를 들어 기사에 공식 회사명이나 종목코드가 없어도 제목의 제품 설명과 본문의 사건을 함께 읽어 회사를 찾을 수 있다.
+
+기사 분석과 검증 호출을 분리한다. 첫 호출이 제안한 회사·제품·업종을 KIND 자료에 연결한다. 두 번째 호출은 기사 전체와 해당 회사의 공식명·사업 정보를 받아 사실의 주체, 방향과 영향의 근거를 다시 판단한다. 두 호출의 인용은 제목·본문에서 실제로 존재하는지 프로그램이 확인한다. 기사에서 확인할 수 없는 관계는 `NEEDS_REVIEW`로 보관한다. 앱의 **분석 이력** 또는 `npm run news -- history`에서 제안과 판정 이유를 볼 수 있다.
+
+- **회사 직접 신호**는 기사 속 사건과 해당 회사의 연결을 검증한다. 사건 점수는 `방향(−1, 0, +1) × 강도(0~100) × 유효 신뢰도(70~100)`다. 발췌만 사용하면 유효 신뢰도는 최대 75다.
+- **섹터 신호**는 기사에 나온 정책·수요·공급·가격·비용·기술 등과 실제 사업의 연결을 검증한다. KIND의 제조업·비제조업 업종, 주요제품 및 [기업 제품 자료 목록](config/sectors.json)을 사용한다. 예를 들어 HBM 주문 증가 신호가 +0.80이면 **가중치 30%**를 적용해 삼성전자와 SK하이닉스에 각각 +0.24를 반영한다.
 - **최종 점수**는 최근 24시간의 회사 직접 점수 평균과 가중 섹터 점수 평균을 더해 −1~+1로 제한한 값이다. 같은 사건에서 종목당 한 번만 반영한다. 같은 제품의 직접 근거가 유효한 동안 해당 종목의 섹터 근거를 제외한다. 같은 제품과 인용의 반복은 한 번만 반영하며 한 기사에서 같은 종목의 여러 제품 신호가 상충하면 해당 기사에서 그 종목의 섹터 점수를 보류한다.
 
 | `news -- scores` 출력 | 뜻 |
@@ -179,6 +193,15 @@ npm run preview -- fixtures/preview-scores.json fixtures/preview-account.json 00
 
 수동 주문은 입력 가격을 사용하고 사용 가능한 현금 또는 보유 수량을 검사한다. 종목 비중 등 위의 자동매매 한도는 자동 주문과 미리보기에서 적용한다. 같은 주문 ID와 같은 내용을 다시 보내면 기존 결과를 조회하거나 미완료 주문을 이어간다. 새 주문에는 새 ID를 사용한다. 수동 매도는 `BUY` 대신 `SELL`로 입력한다.
 
+### 저장한 미리보기에서 주문 실행
+
+```sh
+npm run trade -- draft 005930
+npm run trade -- execute 미리보기_ID
+```
+
+첫 명령이 출력한 `id`를 두 번째에 넣는다. 앱에서는 **실행용 미리보기**와 **모의 주문 실행**으로 같은 흐름을 사용할 수 있다. 실행 시 정규장과 계좌·한도·유효 신호를 재확인한 뒤 주문용 현재가를 한 번 조회해 수량을 다시 계산한다. 같은 ID로 재호출하면 진행 상태나 저장된 결과를 반환한다. 새 조건으로 주문하려면 새 미리보기를 만든다.
+
 ### 자동 모의매매 켜기
 
 터미널 창 두 개를 열고 각각 프로젝트 폴더로 이동한다. 두 창은 같은 `NEWS_DB` 경로를 사용한다. 별도로 지정하지 않으면 두 창 모두 기본 DB를 쓴다.
@@ -212,14 +235,14 @@ npm run preview -- fixtures/preview-scores.json fixtures/preview-account.json 00
 
 | 증상 | 확인 방법 |
 |---|---|
-| `CODEX_SETUP_REQUIRED`, `CODEX_UNVERIFIED_VERSION` | 실행하는 터미널에서 `codex --version`이 `codex-cli 0.144.6`인지 확인한다. |
+| `CODEX_SETUP_REQUIRED`, `CODEX_UNVERIFIED_VERSION` | 실행하는 터미널에서 `codex --version`을 확인한다. 필요한 도구 차단 옵션을 지원하는 CLI를 사용한다. 이 문서의 설치 예제 버전에서 확인했다. |
 | `CODEX_CHATGPT_LOGIN_REQUIRED`, `CODEX_AUTH_OR_LIMIT` | `codex login status`로 로그인 상태를, ChatGPT에서 Codex 사용량을 확인한다. 원인을 해결한 뒤 `npm run news -- unblock`, `npm run news -- analyze 3` 순서로 실행한다. |
 | `scores`가 `[]` | `npm run news -- history`에서 발행 시각, 기사 입력, 검증 상태와 오류를 확인한다. `npm run news -- collect`는 분석 없이 피드 수집만 확인한다. |
 | 토스 `HTTP 401` / `HTTP 403` | 401이면 키·토큰을, 403이면 등록한 공인 IP와 API 권한을 확인한다. `HTTP 429`는 조회 제한 응답이다. |
 | 미리보기가 관망이거나 자동 주문 `orders`가 비어 있음 | 미리보기의 `reason`, `quoteReason`, `unvalued`를 먼저 확인한다. 자동 주문은 정규장, 이미 주문한 신호인지, 미완료 주문이 있는지도 확인한다. |
 | 재실행했는데 기존 주문이 보이지 않음 | 두 터미널이 같은 프로젝트 설정과 같은 `NEWS_DB`를 쓰는지 확인한다. `trade -- orders`와 `trade -- receipt`로 저장 상태를 확인한다. |
 
-특정 기사의 판단을 다시 검토하려면 `history`에서 사건 ID를 찾은 뒤 `npm run news -- reanalyze 1`의 1을 그 ID로 바꾼다. 이 명령은 사건의 새 버전을 만들고 이전 점수를 비활성화한다. 이어서 `npm run news -- analyze 3`으로 대기 중인 기사를 처리한다.
+새 분석에서 이전 버전이 유효 신호를 만들지 못한 최근 사건도 재검토한다. 특정 기사를 직접 다시 검토하려면 `history`에서 사건 ID를 찾은 뒤 `npm run news -- reanalyze 1`의 1을 그 ID로 바꾼다. 이 명령은 사건의 새 버전을 만들고 이전 점수를 비활성화한다. 이어서 `npm run news -- analyze 3`으로 대기 중인 기사를 처리한다.
 
 ## 8. 코드와 주문 어댑터
 

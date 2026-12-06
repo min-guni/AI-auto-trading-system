@@ -33,6 +33,20 @@ test('source-specific allowlist, robots and redirects fall back without traversi
   assert.equal(calls.length,2);
   assert.equal(canRead('User-agent: *\nDisallow: /a*cd$',new URL('https://example.org/abcd')),false);
 });
+test('allowed article redirects check the destination robots policy before reading it',async()=>{
+  const hits=[];
+  const publisher={...feed,articleHosts:['example.org','articles.example.org']};
+  const read=publisherReader([publisher],{pause:async()=>{},read:async url=>{
+    hits.push(url.host+url.pathname);
+    if (url.pathname==='/robots.txt') return response('User-agent: *\nDisallow: /private');
+    if (url.host==='articles.example.org') return response(page);
+    return {status:302,location:url.pathname==='/elsewhere' ? 'https://outside.example.org/news' : 'https://articles.example.org/news'};
+  }});
+  assert.equal((await read({...item,url:'https://example.org/main'},[feed.url])).text,item.text);
+  assert.deepEqual(hits,['example.org/robots.txt','example.org/main','articles.example.org/robots.txt','articles.example.org/news']);
+  assert.equal((await read({...item,url:'https://example.org/elsewhere'},[feed.url])).status,'ARTICLE_REDIRECT_DENIED');
+  assert.equal(hits.at(-1),'example.org/elsewhere');
+});
 test('representative HTML body is used, retained across retries, and traced correctly in scores',async t=>{
   const store=new NewsStore(':memory:');t.after(()=>store.close());
   store.ingest(feed,[item],{etag:null,modified:null},0,now);

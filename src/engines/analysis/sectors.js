@@ -5,26 +5,37 @@ const weight = 30;
 export const defaultSectors = catalog;
 const kindSource = 'https://kind.krx.co.kr/corpgeneral/corpList.do?method=loadInitPage';
 
-// Use complete product names from manufacturers' listings. A component maker or
-// distributor should not inherit the demand signal of its customer's end product.
+export function topicKey(value) {
+  return value.normalize('NFKC').toUpperCase().replace(/\s+/gu,' ').trim();
+}
+
 export function listingSectors(list) {
   const byTerm = new Map();
   const topics = catalog.map(topic => ({ ...topic, suppliers:{...topic.suppliers} }));
-  for (const topic of topics) for (const term of topic.terms) byTerm.set(term.toUpperCase(),topic);
+  for (const topic of topics) for (const term of topic.terms) byTerm.set(topicKey(term),topic);
+  function add(id, name, symbol, relation) {
+    let topic = byTerm.get(id);
+    if (!topic) {
+      topic = { id, name, terms:[name], suppliers:{}, relation };
+      byTerm.set(id,topic);
+      topics.push(topic);
+    }
+    topic.suppliers[symbol] ??= kindSource;
+  }
   for (const [symbol, , , industry, products] of list) {
-    if (!industry?.includes('제조업') || !products) continue;
+    if (industry && industry !== '기타') {
+      add('sector:kind-industry:'+topicKey(industry),industry,symbol,'KIND_INDUSTRY');
+    }
+    // Distribution and component classifications do not prove manufacture of an end product.
+    if (!products || /도매|소매|유통|중개|지주회사/u.test(industry ?? '')) continue;
     for (const field of products.split(/[,;·\n]/u)) {
       const term = field.trim().replace(/\s+/gu,' ');
       if (!/^[가-힣A-Za-z0-9][가-힣A-Za-z0-9 -]{1,23}$/u.test(term) ||
           /(?: 등| 외| 관련| 제조| 판매)$|^(?:기타|제품|부품|소재|장비|기계|완제품|상품)$/u.test(term)) continue;
-      const key = term.toUpperCase();
-      let topic = byTerm.get(key);
-      if (!topic) {
-        topic = { id:'sector:kind:'+key, name:term, terms:[term], suppliers:{} };
-        byTerm.set(key,topic);
-        topics.push(topic);
-      }
-      topic.suppliers[symbol] ??= kindSource;
+      const key = topicKey(term);
+      const curated = byTerm.get(key);
+      if (curated) curated.suppliers[symbol] ??= kindSource;
+      else add('sector:kind:'+key,term,symbol,'KIND_PRODUCT');
     }
   }
   return topics;
@@ -38,6 +49,14 @@ export function mentionedSectors(text, stocks, topics = catalog) {
   const input = text.toUpperCase();
   return topics.filter(topic => topic.terms.some(term => input.includes(term.toUpperCase()))
     && Object.keys(topic.suppliers).some(symbol => Object.hasOwn(stocks,symbol)));
+}
+
+export function projectSector(assessment, topic, stocks) {
+  const rawScore = (assessment.direction === 'POSITIVE' ? 1 : assessment.direction === 'NEGATIVE' ? -1 : 0)
+    * assessment.strength * assessment.effectiveConfidence;
+  return Object.entries(topic.suppliers).filter(([symbol])=>Object.hasOwn(stocks,symbol))
+    .map(([symbol,relationSource])=>({ ...assessment,symbol,relationSource,weightPercent:weight,rawScore,
+      score:Number(BigInt(rawScore)*BigInt(weight)/100n) }));
 }
 
 // Accept completed changes in product demand/orders, not company-specific news,
@@ -58,11 +77,7 @@ export function sectorSignals(raw, topic, article, stocks, scope) {
   const assessment = { ...raw, quote, offset, effectiveConfidence:confidence,
     status:verified ? 'VERIFIED' : 'NEEDS_REVIEW', sourceType:'SECTOR', sector:topic.id };
   if (!verified) return { assessment, signals:[] };
-  const rawScore = (direction === 'POSITIVE' ? 1 : -1) * raw.strength * confidence;
-  const signals = Object.entries(topic.suppliers).filter(([symbol])=>Object.hasOwn(stocks,symbol))
-    .map(([symbol,relationSource])=>({ ...assessment,symbol,relationSource,weightPercent:weight,rawScore,
-      score:Number(BigInt(rawScore)*BigInt(weight)/100n) }));
-  return { assessment, signals };
+  return { assessment, signals:projectSector(assessment,topic,stocks) };
 }
 
 // Suppress sector proxies for directly covered business lines throughout the

@@ -30,7 +30,7 @@ function readHttps(url, limit) {
       try {
         if (response.statusCode !== 200) {
           response.destroy();
-          return resolve({status:response.statusCode,text:''});
+          return resolve({status:response.statusCode,location:response.headers.location,text:''});
         }
         const chunks=[]; let size=0;
         for await (const chunk of response) {
@@ -91,27 +91,34 @@ export function publisherReader(feeds,{ read=readHttps, pause=delay }={}) {
   return async (job, sourceUrls) => {
     const fallback = status => ({kind:'EXCERPT',text:job.text,status});
     if(job.kind==='BODY') return {kind:'BODY',text:job.text,status:'FEED_BODY'};
-    const url=new URL(job.url);
-    if(url.protocol!=='https:' || url.port || isIP(url.hostname) || url.hostname.startsWith('[')
-      || !feeds.some(feed=>sourceUrls.includes(feed.url) && feed.articleHosts?.includes(url.hostname)))
-      return fallback('FEED_EXCERPT');
+    const hosts = new Set(feeds.filter(feed=>sourceUrls.includes(feed.url)).flatMap(feed=>feed.articleHosts ?? []));
+    const allowed = url => url.protocol === 'https:' && !url.port && !url.username && !url.password &&
+      !isIP(url.hostname) && !url.hostname.startsWith('[') && hosts.has(url.hostname);
     try {
-      let policy=policies.get(url.origin);
-      if(!policy || policy.until<=Date.now()){
-        const robots=await request(new URL('/robots.txt',url),256000);
-        // Treat redirect, authentication and server errors as unavailable.
-        if(![200,404,410].includes(robots.status)) return fallback('ROBOTS_UNAVAILABLE');
-        policy={text:robots.text,until:Date.now()+3600000}; policies.set(url.origin,policy);
+      let url=new URL(job.url);
+      for (let hop=0; hop<=5; hop++) {
+        if (!allowed(url)) return fallback(hop ? 'ARTICLE_REDIRECT_DENIED' : 'FEED_EXCERPT');
+        let policy=policies.get(url.origin);
+        if(!policy || policy.until<=Date.now()){
+          const robots=await request(new URL('/robots.txt',url),256000);
+          if(![200,404,410].includes(robots.status)) return fallback('ROBOTS_UNAVAILABLE');
+          policy={text:robots.text,until:Date.now()+3600000}; policies.set(url.origin,policy);
+        }
+        if(!canRead(policy.text,url)) return fallback('ROBOTS_DENIED');
+        const page=await request(url,2*1024*1024);
+        if ([301,302,303,307,308].includes(page.status) && page.location) {
+          url = new URL(page.location,url);
+          continue;
+        }
+        if(page.status!==200) return fallback('BODY_UNAVAILABLE');
+        const child=exec('python3',[parser,'article'],{timeout:4000,maxBuffer:100000});
+        child.child.stdin.on('error',()=>{});
+        child.child.stdin.end(page.text);
+        const {stdout}=await child;
+        const body=JSON.parse(stdout);
+        return body ? {kind:'BODY',text:body,status:'ARTICLE_BODY'} : fallback('BODY_UNAVAILABLE');
       }
-      if(!canRead(policy.text,url)) return fallback('ROBOTS_DENIED');
-      const page=await request(url,2*1024*1024);
-      if(page.status!==200) return fallback('BODY_UNAVAILABLE');
-      const child=exec('python3',[parser,'article'],{timeout:4000,maxBuffer:100000});
-      child.child.stdin.on('error',()=>{});
-      child.child.stdin.end(page.text);
-      const {stdout}=await child;
-      const body=JSON.parse(stdout);
-      return body ? {kind:'BODY',text:body,status:'ARTICLE_BODY'} : fallback('BODY_UNAVAILABLE');
+      return fallback('ARTICLE_REDIRECT_LIMIT');
     } catch {return fallback('BODY_UNAVAILABLE');}
   };
 }

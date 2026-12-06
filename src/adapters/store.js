@@ -86,7 +86,7 @@ export class NewsStore {
     } else {
       // Historical versions identify late reprints of material already corrected.
       const candidates = item.text ? db.prepare(`SELECT e.id,v.title,v.text FROM events e JOIN versions v ON v.event=e.id
-        WHERE e.created>? AND v.text=? ORDER BY e.id,v.version DESC`).all(now-3*day,item.text) : [];
+        WHERE e.created>? AND v.text<>'' ORDER BY e.id,v.version DESC`).all(now-3*day) : [];
       const match = candidates.find(candidate => sameReport(candidate,item));
       event = match?.id ?? Number(db.prepare('INSERT INTO events(version,created) VALUES(0,?)').run(now).lastInsertRowid);
       article = Number(db.prepare('INSERT INTO articles(event,url,last_hash) VALUES(?,?,?)').run(event,item.url,hash).lastInsertRowid);
@@ -145,6 +145,10 @@ export class NewsStore {
   savedInput(job) {
     return this.db.prepare('SELECT kind,text,status FROM inputs WHERE event=? AND version=?').get(job.event,job.version);
   }
+  renew(job, now) {
+    return this.db.prepare("UPDATE versions SET lease=? WHERE event=? AND version=? AND state='RUNNING' AND owner=? AND lease>? AND version=(SELECT version FROM events WHERE id=?)")
+      .run(now+180000,job.event,job.version,job.owner,now,job.event).changes === 1;
+  }
   saveInput(job, input, now) {
     return this.transaction(() => {
       const valid = this.db.prepare("SELECT 1 FROM versions WHERE event=? AND version=? AND state='RUNNING' AND owner=? AND lease>?")
@@ -178,9 +182,20 @@ export class NewsStore {
     const dictionary = stocks && dictionaryVersion(stocks,topics);
     return aggregate(rows.map(row => ({ ...row, kind:row.input_kind, analysis: JSON.parse(row.analysis) })).filter(row => !dictionary || row.analysis.dictionary === dictionary));
   }
-  history() {
-    return this.db.prepare('SELECT v.event,v.version,v.title,v.url,v.published,COALESCE(i.kind,v.kind) AS kind,v.state,v.error,v.analysis FROM versions v LEFT JOIN inputs i ON v.event=i.event AND v.version=i.version ORDER BY v.event DESC,v.version DESC')
-      .all().map(row => ({ ...row, analysis: JSON.parse(row.analysis) }));
+  orderSignalIds(evidence, symbol) {
+    const statement = this.db.prepare(`SELECT MIN(v.version) AS version FROM versions v
+      WHERE v.event=? AND json_extract(v.analysis,'$.inputHash')=? AND EXISTS (
+        SELECT 1 FROM json_each(v.analysis,'$.signals')
+        WHERE json_extract(value,'$.symbol')=? AND json_extract(value,'$.status')='VERIFIED'
+      )`);
+    return evidence.map(item=>{
+      const previous = item.inputHash && statement.get(item.event,item.inputHash,symbol).version;
+      return previous ? [item.event,previous,symbol].join('/') : item.signalId;
+    });
+  }
+  history(limit = -1) {
+    return this.db.prepare('SELECT v.event,v.version,v.title,v.url,v.published,COALESCE(i.kind,v.kind) AS kind,v.state,v.error,v.analysis FROM versions v LEFT JOIN inputs i ON v.event=i.event AND v.version=i.version ORDER BY v.event DESC,v.version DESC LIMIT ?')
+      .all(limit).map(row => ({ ...row, analysis: JSON.parse(row.analysis) }));
   }
   reanalyze(event) {
     return this.transaction(() => this.#newVersion(event));
@@ -196,7 +211,12 @@ export class NewsStore {
   queueForDictionary(dictionary, now) {
     this.transaction(() => {
       const rows = this.db.prepare(`SELECT v.event FROM versions v JOIN events e ON e.id=v.event AND e.version=v.version
-        WHERE v.state='DONE' AND v.published>? AND v.published<=? AND json_extract(v.analysis,'$.dictionary') IS NOT ?`)
+        WHERE v.state='DONE' AND v.published>? AND v.published<=? AND (
+          json_extract(v.analysis,'$.dictionary') IS NOT ? OR
+          (COALESCE(json_extract(v.analysis,'$.contract'),0)<3 AND NOT EXISTS (
+            SELECT 1 FROM json_each(v.analysis,'$.signals') WHERE json_extract(value,'$.status')='VERIFIED'
+          ))
+        )`)
         .all(now-day,now,dictionary);
       for (const row of rows) this.#newVersion(row.event);
     });
