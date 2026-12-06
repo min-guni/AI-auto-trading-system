@@ -1,8 +1,8 @@
 {
   "name": "news-paper-trading",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "engines": { "node": ">=22.13.0" },
-  "scripts": { "connection": "node apps/cli/connection.js", "settings": "node apps/cli/settings.js", "news": "node apps/cli/news.js", "preview": "node apps/cli/preview.js", "trade": "node apps/cli/trade.js", "package:mac": "bash scripts/package-macos.sh", "test": "node --test" }
+  "scripts": { "connection": "node apps/cli/connection.js", "settings": "node apps/cli/settings.js", "news": "node apps/cli/news.js", "start": "node apps/cli/auto.js", "trade": "node apps/cli/trade.js", "package:mac": "bash scripts/package-macos.sh", "test": "node --test test/*.test.js" }
 }

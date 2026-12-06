@@ -21,17 +21,15 @@ private struct DesktopPaths {
                 .appendingPathComponent("Library/Application Support/news-paper-trading/feeds.json")
             feeds = FeedFile(base: project.appendingPathComponent("config/news.json"), editable: file)
         }
-        for key in ["NEWS_DB", "PAPER_ACCOUNT"] {
-            if let path = environment[key], !path.isEmpty, path != ":memory:" {
-                environment[key] = URL(fileURLWithPath: path).standardizedFileURL.path
-            }
+        if let path = environment["NEWS_DB"], !path.isEmpty, path != ":memory:" {
+            environment["NEWS_DB"] = URL(fileURLWithPath:path).standardizedFileURL.path
         }
         self.environment = environment
     }
 }
 
 private enum TaskSlot: CaseIterable {
-    case news, trade, lookup, account, history, orders, scores, detail, feeds
+    case automation, account, history, orders, scores, detail, feeds
 }
 
 @MainActor
@@ -84,6 +82,7 @@ private final class JobRunner: ObservableObject {
             append("\n▶ \(title)\n")
         } catch {
             reader.readabilityHandler = nil
+            receive?(["uiError":error.localizedDescription])
             append("\n\(title) 시작 실패. \(error.localizedDescription)\n")
         }
     }
@@ -146,7 +145,7 @@ private final class JobRunner: ObservableObject {
 private typealias Row = [String:Any]
 
 private enum Page:String, CaseIterable {
-    case assets = "내 자산", news = "뉴스 분석", trade = "모의 주문", settings = "설정"
+    case trade = "자동매매", assets = "내 자산", news = "뉴스 분석", settings = "설정"
     var icon:String {
         switch self { case .assets:return "wallet.pass.fill"; case .news:return "newspaper.fill"
         case .trade:return "arrow.left.arrow.right"; case .settings:return "slider.horizontal.3" }
@@ -192,24 +191,17 @@ private struct EmptyLine:View {
 
 private struct DashboardView: View {
     @ObservedObject var runner: JobRunner
-    @State private var page:Page = .assets
+    @State private var page:Page = .trade
     @State private var balance:Row = [:]
-    @State private var draft:Row = [:]
-    @State private var receipt:Row = [:]
     @State private var receiptDetail:Row = [:]
     @State private var detailedOrder = ""
     @State private var feeds:[Row] = []
     @State private var scores:[Row] = []
     @State private var history:[Row] = []
     @State private var orders:[Row] = []
-    @State private var plans:[Row] = []
-    @State private var symbol = ""
-    @State private var previewId = ""
     @State private var error = ""
     @State private var showLog = false
     @State private var showError = false
-    private var ticker:String { symbol.trimmingCharacters(in:.whitespacesAndNewlines).uppercased() }
-    private var valid:Bool { ticker.range(of:"^[0-9A-Z]{6}$",options:.regularExpression) != nil }
     private func load(_ slot:TaskSlot,_ title:String,_ script:String,_ args:[String],_ apply:@escaping(Any)->Void) {
         runner.start(slot,title:title,script:script,arguments:args) { result in
             if let message = (result as? Row)?["uiError"] as? String { error = message; showError = true }
@@ -227,10 +219,6 @@ private struct DashboardView: View {
     }
     private func orderRows() {
         load(.orders,"주문 내역","trade",["orders"]) { orders = $0 as? [Row] ?? [] }
-    }
-    private func toggle(_ slot:TaskSlot,_ title:String,_ script:String) {
-        if runner.active.contains(slot) { runner.stop(slot) }
-        else { runner.start(slot,title:title,script:script,arguments:["watch"]) }
     }
     var body:some View {
         HStack(spacing:0) {
@@ -271,8 +259,16 @@ private struct DashboardView: View {
             }
         }
         .background(canvasColor).tint(brandBlue).frame(minWidth:820,minHeight:550)
-        .onAppear { assets(false) }
-        .onChange(of:symbol) { _ in previewId = ""; plans = []; receipt = [:] }
+        .onAppear { orderRows() }
+        .task(id:page == .trade && runner.active.contains(.automation)) {
+            guard page == .trade, runner.active.contains(.automation) else { return }
+            do {
+                while !Task.isCancelled {
+                    try await Task.sleep(nanoseconds:15_000_000_000)
+                    orderRows()
+                }
+            } catch { return }
+        }
         .onChange(of:page) { new in
             if new == .assets { assets(false) }; if new == .news { newsRows() }; if new == .trade { orderRows() }
         }
@@ -313,14 +309,6 @@ private struct DashboardView: View {
     }
     private var newsView:some View {
         Group {
-            Panel {
-                HStack {
-                    Text("뉴스 수집").font(.title3.bold()); Spacer()
-                    Button("한 번 분석") { load(.news,"뉴스 수집 및 분석","news",["run","3"]) { _ in newsRows() } }
-                        .disabled(runner.active.contains(.news))
-                    Button(runner.active.contains(.news) ? "수집 중지" : "자동 수집") { toggle(.news,"뉴스 자동 수집","news") }.buttonStyle(.borderedProminent)
-                }
-            }
             Panel {
                 Text("피드 상태").font(.title3.bold())
                 if feeds.isEmpty { EmptyLine(icon:"antenna.radiowaves.left.and.right",message:"등록된 피드가 없습니다.") }
@@ -388,48 +376,19 @@ private struct DashboardView: View {
     private var tradeView:some View {
         Group {
             Panel {
-                HStack { Text("주문 미리보기").font(.title3.bold()); Spacer()
-                    Button("예제 보기") { load(.lookup,"예제 미리보기","preview",["demo"]) { draft = [:]; previewId = ""; plans = $0 as? [Row] ?? [] } }
-                }
+                let running = runner.active.contains(.automation)
+                let stopping = runner.stopping.contains(.automation)
                 HStack {
-                    TextField("종목 코드 6자리",text:$symbol).textFieldStyle(.roundedBorder).frame(maxWidth:170)
-                    Button("미리보기") {
-                        let requested = ticker
-                        load(.lookup,"실행용 미리보기","trade",["draft",requested]) { r in
-                            guard ticker == requested else { return }
-                            draft = r as? Row ?? [:]; plans = (draft["plan"] as? Row).map{[$0]} ?? []
-                            previewId = draft["state"] as? String == "READY" ? words(draft["id"],"") : ""
-                        }
-                    }.buttonStyle(.borderedProminent).disabled(!valid || runner.active.contains(.lookup))
-                    Button("현재가 조회") {
-                        let requested = ticker
-                        load(.lookup,"현재가 조회","preview",["live",requested]) { r in
-                            guard ticker == requested else { return }
-                            draft = [:]; previewId = ""; plans = (r as? Row)?["previews"] as? [Row] ?? []
-                        }
-                    }.disabled(!valid || runner.active.contains(.lookup))
-                }
-                ForEach(plans.indices,id:\.self) { i in
-                    let p = plans[i]
-                    Divider()
-                    HStack { Text(words(p["symbol"])+" · "+stateText(p["action"])).bold(); Spacer(); Text(words(p["orderShares"])+"주 · "+money(p["orderWon"])).bold() }
-                    let bp = Double(words(p["targetBp"]))
-                    Text("목표 비중 "+(bp.map{String(format:"%.2f%%",$0/100)} ?? "미산출")+" · 현재가 "+money((p["priceWon"] as? String) ?? (p["brokerQuote"] as? Row)?["lastPrice"] as? String)).foregroundStyle(.secondary)
-                    if let reason = p["reason"] as? String { Text(reason) }
-                    if let limits = p["bindingLimits"] as? [String], !limits.isEmpty { Text(limits.joined(separator:" · ")).font(.caption) }
-                }
-                if !previewId.isEmpty {
-                    Button("미리본 모의 주문 실행") {
-                        load(.detail,"모의 주문 실행","trade",["execute",previewId]) { value in
-                            receipt = value as? Row ?? [:]; previewId = ""; orderRows()
-                        }
-                    }.buttonStyle(.borderedProminent).disabled(runner.active.contains(.detail) || runner.active.contains(.lookup))
-                }
-                if !receipt.isEmpty { Text("주문 상태  "+stateText(receipt["state"])+"  "+words(receipt["failure"] ?? receipt["error"],"")).font(.headline) }
-            }
-            Panel {
-                HStack { Text("자동 모의매매").font(.title3.bold()); Spacer()
-                    Button(runner.active.contains(.trade) ? "자동매매 중지" : "자동매매 시작") { toggle(.trade,"자동 모의매매","trade") }
+                    VStack(alignment:.leading,spacing:6) {
+                        Label(stopping ? "중지 중" : running ? "자동매매 실행 중" : "자동매매 정지",systemImage:running ? "waveform.path.ecg" : "pause.circle")
+                            .font(.title3.bold())
+                        Text("토스 시세 · 모의 계좌 체결").foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button(running ? "자동매매 중지" : "자동매매 시작") {
+                        if running { runner.stop(.automation) }
+                        else { runner.start(.automation,title:"뉴스 수집 및 자동매매",script:"auto",arguments:[]) }
+                    }.buttonStyle(.borderedProminent).disabled(stopping)
                 }
             }
             Panel {

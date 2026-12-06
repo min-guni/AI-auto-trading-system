@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import { readFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { execFileSync } from 'node:child_process';
 import { NewsStore } from '../src/adapters/store.js';
 import { pollFeed, parseFeed, canonicalUrl } from '../src/news/feed.js';
 import { verify, aggregate } from '../src/engines/analysis/score.js';
@@ -22,10 +21,13 @@ const ingest = (store, items=[item], meta=feed) => store.ingest(meta,items,{etag
 const analyze = async () => ({ raw,analyzer:'fixture' });
 const check = (signal, article=item) => verify({ ...raw,signals:[{...raw.signals[0],...signal}] },article,stocks).signals[0];
 
-test('CLI demo runs through parsing, SQLite, validation and aggregation', () => {
-  const data=JSON.parse(execFileSync(process.execPath,['apps/cli/news.js','demo']));
-  assert.equal(data.scores[0].mean,0.75);
-  assert.equal(data.scores[0].evidence[0].kind,'EXCERPT');
+test('a parsed RSS excerpt contributes its verified score to the account engine', async t => {
+  const store=open(t);
+  await pollFeed(store,feed,{now:()=>now,fetcher:async()=>new Response(xml)});
+  await analyzePending(store,stocks,{now:()=>now,analyze});
+  const [row]=store.scores(now);
+  assert.equal(row.mean,0.75);
+  assert.equal(row.evidence[0].kind,'EXCERPT');
 });
 test('canonical URL preserves article identifiers', () => {
   assert.equal(canonicalUrl('HTTPS://EXAMPLE.org:443/a?id=9&utm_medium=b#p'),'https://example.org/a?id=9');

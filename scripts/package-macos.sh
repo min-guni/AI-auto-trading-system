@@ -18,7 +18,7 @@ contents="$app/Contents"
 resources="$contents/Resources/Project"
 mkdir -p "$contents/MacOS" "$resources/apps"
 cp -R "$project_root/apps/cli" "$resources/apps/"
-cp -R "$project_root"/{config,fixtures,src,package.json} "$resources/"
+cp -R "$project_root"/{config,src,package.json} "$resources/"
 
 cat > "$contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -34,9 +34,9 @@ cat > "$contents/Info.plist" <<'PLIST'
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
-  <string>0.1.0</string>
+  <string>0.2.0</string>
   <key>CFBundleVersion</key>
-  <string>1</string>
+  <string>2</string>
   <key>LSMinimumSystemVersion</key>
   <string>13.0</string>
   <key>NSHighResolutionCapable</key>

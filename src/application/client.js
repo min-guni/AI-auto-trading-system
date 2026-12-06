@@ -51,10 +51,9 @@ export async function engineRequest(script,args,pair) {
   }
   if (!socket) throw new Error('계좌 엔진을 시작할 수 없습니다. Node 및 Python 3 설치를 확인하세요.');
   const config = process.env.NEWS_CONFIG && resolve(process.env.NEWS_CONFIG);
-  const account = process.env.PAPER_ACCOUNT && resolve(process.env.PAPER_ACCOUNT);
   const auth = Object.fromEntries(['TOSS_CLIENT_ID','TOSS_CLIENT_SECRET','TOSS_ACCESS_TOKEN']
     .filter(key=>process.env[key]).map(key=>[key,process.env[key]]));
-  socket.write(JSON.stringify({script,args,pair,config,account,auth})+'\n');
+  socket.write(JSON.stringify({script,args,pair,config,auth})+'\n');
   let data = '';
   socket.setEncoding('utf8');
   for await (const chunk of socket) data += chunk;

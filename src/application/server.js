@@ -2,7 +2,6 @@ import { createServer } from 'node:net';
 import { chmod, unlink } from 'node:fs/promises';
 import { news } from '../../apps/cli/news.js';
 import { trade } from '../../apps/cli/trade.js';
-import { preview } from '../../apps/cli/preview.js';
 import { checkConnection, invalidateToken } from '../adapters/toss.js';
 import { profile } from '../news/runtime.js';
 
@@ -16,9 +15,8 @@ async function dispatch({script,args,pair,config}) {
     if (!['verify-input','check'].includes(args[0])) throw new Error('연결 명령 오류');
     return {value:await checkConnection(args[0] === 'verify-input' ? pair : undefined)};
   }
-  const commands = {news,trade,preview};
+  const commands = {news,trade};
   if (!Object.hasOwn(commands,script)) throw new Error('엔진 명령 오류');
-  if (script === 'preview' && args[0] !== 'live' && args.length) throw new Error('시세 명령 오류');
   const shared = ['news','trade'].includes(script) && ['run','collect','analyze'].includes(args[0]);
   const key = JSON.stringify([script,config]);
   if (shared && running.has(key)) throw new Error('같은 작업이 이미 진행 중입니다.');
@@ -44,10 +42,12 @@ const server = createServer(socket=>{
     if (buffer.length > 65536) { socket.destroy(); return; }
     if (!buffer.includes('\n')) return;
     socket.removeListener('data',receive);
+    const controller = new AbortController();
+    socket.once('close',()=>controller.abort());
     let result;
     try {
       const request = JSON.parse(buffer);
-      result = await profile.run(request,()=>dispatch(request));
+      result = await profile.run({...request,signal:controller.signal},()=>dispatch(request));
     }
     catch (error) { result = {error:error.message}; }
     if (!socket.destroyed) socket.end(JSON.stringify(result,(_,v)=>typeof v === 'bigint' ? String(v) : v));

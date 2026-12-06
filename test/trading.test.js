@@ -6,7 +6,6 @@ import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { OrderEngine } from '../src/engines/trading/orders.js';
 import { runSignals } from '../src/engines/trading/auto.js';
-import { draftOrder, executeDraft } from '../src/engines/trading/previews.js';
 import { paperBroker } from '../src/adapters/paper-broker.js';
 import { NewsStore } from '../src/adapters/store.js';
 import { analyzePending } from '../src/news/engine.js';
@@ -25,16 +24,18 @@ function setup(t,broker=paperBroker) {
   t.after(()=>{ctx.store.close();rmSync(dir,{recursive:true,force:true});});
   return ctx;
 }
-test('CLI accepts, fills and replays the same paper order after restart, and sells against the durable ledger', t=>{
-  const {path}=setup(t);
-  const cli=(...args)=>JSON.parse(execFileSync(process.execPath,['apps/cli/trade.js',...args],{env:{...process.env,NEWS_DB:path}}));
-  const buy=()=>cli('submit','o1','005930','BUY','15','80000');
-  assert.equal(buy().state,'FILLED'); assert.deepEqual(buy(),buy());
+test('CLI recovers existing orders, reads receipts and rejects manual entry points',t=>{
+  const {path,engine}=setup(t);
+  const cli=(...args)=>JSON.parse(execFileSync(process.execPath,['apps/cli/trade.js',...args],
+    {env:{...process.env,NEWS_DB:path},stdio:['ignore','pipe','pipe']}));
+  engine.enqueue(order);
+  assert.equal(cli('resume')[0].state,'FILLED');
   assert.equal(cli('account').cashWon,'8800000');
-  assert.equal(cli('submit','o2','005930','SELL','15','82000').won,'1230000');
-  const account=cli('account');
-  assert.deepEqual([account.cashWon,account.positions['005930'],account.ledger[0].cost,account.ledger[0].realized],['10030000','0','0','30000']);
   assert.deepEqual(cli('receipt','o1').events.map(e=>e.state),['READY','SUBMITTING','OPEN','FILLED']);
+  for (const args of [['submit','o2','005930','BUY','1','1'],['draft','005930'],['execute','o1']]) {
+    assert.throws(()=>cli(...args),/trade --/);
+  }
+  assert.equal(cli('orders').length,1);
 });
 
 test('lost acknowledgement recovers by client ID; failed fill polling resumes by broker ID across restarts',async t=>{
@@ -147,41 +148,32 @@ test('an automatic order interrupted before dispatch is rejected after its quote
   assert.deepEqual([row.state,row.error,submissions],['REJECTED','STALE_PLAN',0]);
 });
 
-test('saved preview confirms one execution quote and one fill even under concurrent retries',async t=>{
-  const ctx=setup(t);
-  const stocks={'005930':['삼성전자']};
-  const evidence={event:1,version:1,signalId:'1/1/005930',published:initial,score:8000};
-  ctx.store.scores=()=>[{symbol:'005930',band:'POSITIVE',evidence:[evidence]}];
-  await ctx.engine.advance(ctx.engine.enqueue({...order,id:'seed',shares:'5'}).id);
+test('automatic sizing sends one quote and fills 15 shares across concurrent workers',async t=>{
+  const {engine,store} = setup(t);
+  const stocks={'005930':['삼성전자']},symbol='005930';
+  store.scores=()=>[{symbol,band:'POSITIVE',evidence:[{event:1,version:1,signalId:'1/1/005930',published:initial,score:8000}]}];
+  await engine.advance(engine.enqueue({...order,id:'seed',shares:'5'}).id);
   let quotes=0;
-  const options={stocks,market:{session:async()=>({start:initial-1000,end:initial+3600000}),
-    prices:async()=>({'005930':{lastPrice:String(++quotes===1?81000:80000),currency:'KRW',timestamp:new Date(initial).toISOString()}})}};
-  const draft=await draftOrder(ctx.engine,'005930',options);
-  assert.equal(draft.state,'READY');
-  const results=await Promise.all(Array.from({length:20},()=>executeDraft(ctx.engine,draft.id,options)));
-  assert.equal(results.filter(row=>row.state==='FILLED').length,1);
-  assert.equal((await executeDraft(ctx.engine,draft.id,options)).state,'FILLED');
-  assert.equal(quotes,2);
-  const filled=ctx.engine.get(draft.id);
-  assert.deepEqual([filled.shares,filled.price,filled.won,ctx.store.paperAccount().cashWon],['15','80000','1200000','8400000']);
-  assert.equal(JSON.parse(filled.context).marks['005930'].lastPrice,filled.price);
+  const market={session:async()=>({start:initial-1000,end:initial+60000}),prices:async()=>{
+    quotes++;
+    return {[symbol]:{lastPrice:'80000',currency:'KRW',timestamp:new Date(initial).toISOString()}};
+  }};
+  const orders=(await Promise.all(Array.from({length:20},()=>runSignals(engine,stocks,{},market)))).flat();
+  assert.equal(quotes,1);
+  assert.equal(orders.length,1);
+  assert.deepEqual([orders[0].state,orders[0].shares,orders[0].won,store.paperAccount().cashWon],['FILLED','15','1200000','8400000']);
 });
 
-test('a stale saved preview makes no execution quote and an interrupted quote request is never resent',async t=>{
-  const ctx=setup(t);
-  const stocks={'005930':['삼성전자']};
-  const evidence={event:1,version:1,signalId:'1/1/005930',published:initial,score:8000};
-  ctx.store.scores=()=>[{symbol:'005930',band:'POSITIVE',evidence:[evidence]}];
-  let quotes=0;
-  const options={stocks,market:{session:async()=>({start:initial-1000,end:initial+3600000}),
-    prices:async()=>{quotes++;return {'005930':{lastPrice:'80000',currency:'KRW',timestamp:new Date(initial).toISOString()}};}}};
-  const stale=await draftOrder(ctx.engine,'005930',options);
-  await ctx.engine.advance(ctx.engine.enqueue({...order,id:'changed',shares:'1'}).id);
-  assert.equal((await executeDraft(ctx.engine,stale.id,options)).failure,'STALE_PLAN');
-  const interrupted=await draftOrder(ctx.engine,'005930',options);
-  ctx.store.db.prepare("UPDATE paper_previews SET state='QUOTING',deadline=? WHERE id=?").run(initial,interrupted.id);
-  assert.equal((await executeDraft(ctx.engine,interrupted.id,options)).failure,'QUOTE_INTERRUPTED');
-  assert.equal(quotes,2);
+test('stopping automation during a quote prevents a new order',async t=>{
+  const {engine,store}=setup(t);
+  const stop=new AbortController();
+  store.scores=()=>[{symbol:'005930',band:'POSITIVE',evidence:[{event:1,version:1,signalId:'1/1/005930',published:initial,score:8000}]}];
+  const market={session:async()=>({start:initial-1000,end:initial+60000}),prices:async()=>{
+    stop.abort();
+    return {'005930':{lastPrice:'80000',currency:'KRW',timestamp:new Date(initial).toISOString()}};
+  }};
+  assert.deepEqual(await runSignals(engine,{'005930':['삼성전자']},{},market,undefined,stop.signal),[]);
+  assert.equal(store.paperAccount().cashWon,'10000000');
 });
 
 test('definitive broker rejection releases reservations; mismatched fill identity keeps the order open', async t=>{
@@ -191,19 +183,4 @@ test('definitive broker rejection releases reservations; mismatched fill identit
   ctx.engine.enqueue({...order,id:'o2',shares:'125'});
   assert.equal((await ctx.engine.advance('o2')).state,'OPEN');
   assert.deepEqual(ctx.store.paperAccount(),{cashWon:'10000000',positions:{}});
-});
-
-test('a durable execution snapshot resumes without contacting the market again',async t=>{
-  const ctx=setup(t);
-  const stocks={'005930':['삼성전자']};
-  const evidence={event:1,version:1,signalId:'1/1/005930',published:initial,score:8000};
-  ctx.store.scores=()=>[{symbol:'005930',band:'POSITIVE',evidence:[evidence]}];
-  const marks={'005930':{lastPrice:'80000',currency:'KRW',timestamp:new Date(initial).toISOString()}};
-  const session={start:initial-1000,end:initial+3600000};
-  const draft=await draftOrder(ctx.engine,'005930',{stocks,market:{prices:async()=>marks}});
-  ctx.store.db.prepare("UPDATE paper_previews SET state='QUOTED',deadline=? WHERE id=?").run(initial+60000,draft.id);
-  ctx.store.db.prepare('INSERT INTO preview_quotes VALUES(?,?)').run(draft.id,JSON.stringify({marks,session,receivedAt:initial,symbols:['005930']}));
-  const result=await executeDraft(ctx.engine,draft.id,{stocks,market:{prices:assert.fail,session:assert.fail}});
-  assert.equal(result.state,'FILLED');
-  assert.equal(JSON.parse(result.context).receivedAt,initial);
 });

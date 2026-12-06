@@ -9,10 +9,10 @@ export function liveMarket() {
   };
 }
 
-export async function runSignals(engine, stocks, limits, market = liveMarket(), topics) {
+export async function runSignals(engine, stocks, limits, market = liveMarket(), topics, stopSignal) {
   const { store, now } = engine;
   const scores = store.scores(now(),stocks,topics).filter(row => row.band !== 'HOLD');
-  if (!scores.length) return [];
+  if (stopSignal?.aborted || !scores.length) return [];
   const session = await market.session(tradingDate(now()));
   const inSession = time => session && session.start <= time && time < session.end;
   store.db.exec('CREATE TABLE IF NOT EXISTS auto_quote_leases(id TEXT PRIMARY KEY, expires INTEGER NOT NULL)');
@@ -22,7 +22,7 @@ export async function runSignals(engine, stocks, limits, market = liveMarket(), 
   store.db.prepare('DELETE FROM auto_quote_leases WHERE expires<=?').run(now());
   const results = [];
   for (const signal of scores) {
-    if (!inSession(now()) || engine.outstanding().length) break;
+    if (stopSignal?.aborted || !inSession(now()) || engine.outstanding().length) break;
     const symbol = signal.symbol;
     const ids = signal.evidence.map(row => row.signalId);
     const orderIds = store.orderSignalIds(signal.evidence,symbol);
@@ -40,7 +40,7 @@ export async function runSignals(engine, stocks, limits, market = liveMarket(), 
       const marks = await market.prices(needed);
       const decision = store.transaction(() => {
         const at = now();
-        if (at >= lease || !inSession(at) || engine.get(id) || engine.outstanding().length) return;
+        if (stopSignal?.aborted || at >= lease || !inSession(at) || engine.get(id) || engine.outstanding().length) return;
         if (needed.some(code => !inSession(Date.parse(marks[code]?.timestamp)))) return;
         const account = store.paperAccount();
         if (JSON.stringify(before) !== JSON.stringify(account)) return;

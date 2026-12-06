@@ -5,7 +5,8 @@ import { NewsStore } from '../src/adapters/store.js';
 import { loadUniverse } from '../src/news/universe.js';
 import { analyzePending } from '../src/news/engine.js';
 import { companyMatcher } from '../src/news/company_names.js';
-import { livePreview } from '../src/engines/allocation/live.js';
+import { OrderEngine } from '../src/engines/trading/orders.js';
+import { runSignals } from '../src/engines/trading/auto.js';
 import { tossAccessToken, tossPrices } from '../src/adapters/toss.js';
 
 const now = Date.parse('2026-12-04T10:00:00+09:00');
@@ -75,23 +76,28 @@ test('existing 10-stock analyses are reconsidered and a newly covered issuer rea
   assert.equal(store.history().length,2);
   const scores = store.scores(now,stocks);
   assert.equal(scores[0].symbol,'0175C0');
-  const result = await livePreview({ scores, stocks, account:{cashWon:9600000,positions:{'0175C0':5}},
-    getPrices:async codes => { assert.deepEqual(codes,['0175C0']); return {'0175C0':mark}; }, now:()=>now });
-  const [p] = result.previews;
-  assert.deepEqual([result.mode,p.action,p.orderShares,p.orderWon,p.brokerQuote],['live','BUY',15n,1200000n,mark]);
+  const engine = new OrderEngine(store,undefined,()=>now);
+  await engine.advance(engine.enqueue({id:'seed',symbol:'0175C0',side:'BUY',shares:'5',price:'80000'}).id);
+  const [order] = await runSignals(engine,stocks,{},{
+    session:async()=>({start:now-1000,end:now+60000}),
+    prices:async codes=>{assert.deepEqual(codes,['0175C0']);return {'0175C0':mark};}
+  });
+  assert.deepEqual([order.side,order.shares,order.won],['BUY','15','1200000']);
 });
 
-test('live sale requests only its target, and stale or absent broker prices cannot create an order', async () => {
-  const scores = [{symbol:'0175C0',band:'NEGATIVE',evidence:[{event:1,version:1,signalId:'1/1/0175C0',published:now,score:-8000}]}];
-  for (const [quote, shares] of [[mark,12n],[{...mark,timestamp:null},0n],[undefined,0n],[{...mark,timestamp:now-60001},0n]]) {
-    const result = await livePreview({ scores, stocks, symbol:'0175C0', account:{cashWon:20,positions:{'0175C0':20,'000660':2}},
-      limits:{orderWon:1000000}, now:()=>now, getPrices:async codes => {
-        assert.deepEqual(codes,['0175C0']); return {'0175C0':quote};
-      } });
-    const [p] = result.previews;
-    assert.equal(p.orderShares,shares);
-    assert.equal(p.equityWon,null);
-    if (!shares) assert.ok(p.quoteReason);
+test('automatic sale only requests the target and ignores stale or missing prices',async t=>{
+  for (const [quote,shares] of [[mark,'12'],[{...mark,timestamp:null},null],[undefined,null],[{...mark,timestamp:now-61000},null]]) {
+    const store=database(t),engine=new OrderEngine(store,undefined,()=>now);
+    for (const [symbol,qty] of [['0175C0','20'],['000660','2']]) {
+      await engine.advance(engine.enqueue({id:symbol,symbol,side:'BUY',shares:qty,price:'80000'}).id);
+    }
+    store.scores=()=>[{symbol:'0175C0',band:'NEGATIVE',evidence:[{event:1,version:1,signalId:'1/1/0175C0',published:now,score:-8000}]}];
+    const [order]=await runSignals(engine,stocks,{orderWon:1000000},{
+      session:async()=>({start:now-3600000,end:now+60000}),
+      prices:async codes=>{assert.deepEqual(codes,['0175C0']);return {'0175C0':quote};}
+    });
+    assert.equal(order?.shares ?? null,shares);
+    if (order) assert.equal(JSON.parse(order.context).plan.equityWon,null);
   }
 });
 
@@ -132,9 +138,7 @@ test('quote errors fail closed and an empty live account makes no authentication
     await assert.rejects(tossPrices(['005930'],{getToken,fetcher:async()=>response}), e => !e.message.includes('sensitive') && /토스증권/.test(e.message));
   }
   assert.deepEqual(Object.keys(await tossPrices([],{getToken:()=>assert.fail()})),[]);
-  const empty = await livePreview({stocks,scores:[],account:{cashWon:10000000,positions:{}}});
-  assert.deepEqual(empty.previews,[]);
-  assert.ok(empty.reason);
+  assert.deepEqual(await runSignals({store:{scores:()=>[]},now:()=>now},stocks,{}, {session:assert.fail,prices:assert.fail}),[]);
 });
 
 test('Toss coalesces token issuance, invalidates a denied token and honors the price retry window',async t=>{

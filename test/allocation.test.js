@@ -1,9 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { tmpdir } from 'node:os';
+import { readFileSync } from 'node:fs';
 import { aggregate } from '../src/engines/analysis/score.js';
 import { planAllocation } from '../src/engines/allocation/plan.js';
 
@@ -135,16 +132,11 @@ test('zero equity, sub-share target or budget, and no shares to sell all explain
   }
 });
 
-test('CLI replays three fixture decisions and reads saved news demo output unchanged', t => {
-  const cli = (...args) => JSON.parse(execFileSync(process.execPath, args));
-  const plans = cli('apps/cli/preview.js', 'demo');
-  assert.deepEqual(plans.map(p => p.action), ['BUY', 'SELL', 'HOLD']);
-  const dir = mkdtempSync(join(tmpdir(), 'allocation-test-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const path = join(dir, 'scores.json');
-  writeFileSync(path, execFileSync(process.execPath, ['apps/cli/news.js', 'demo']));
-  const [p] = cli('apps/cli/preview.js', path, 'fixtures/preview-account.json', symbol);
-  assert.deepEqual([p.targetBp, p.orderShares, p.orderWon], ['1500', '13', '1040000']);
+test('allocation produces buy, sell and hold from saved news scores', () => {
+  const read = name => JSON.parse(readFileSync(new URL('../fixtures/'+name,import.meta.url)));
+  const scores = read('preview-scores.json'), snapshot = read('preview-account.json');
+  const plans = scores.map(({symbol})=>planAllocation({...snapshot,scores,symbol}));
+  assert.deepEqual(plans.map(p=>[p.action,p.orderShares]),[['BUY',15n],['SELL',20n],['HOLD',0n]]);
 });
 
 test('reports every tied budget limit, and identifies the 12-share sale cap separately from valuation', () => {
@@ -156,22 +148,6 @@ test('reports every tied budget limit, and identifies the 12-share sale cap sepa
   assert.deepEqual(sale.bindingLimits, ['주문당 한도']);
   assert.match(sale.valuationReason, /미산출/);
   assert.equal(sale.orderShares, 12n);
-});
-
-test('CLI lists scored symbols and positive holdings, and allows inspecting a zero holding explicitly', t => {
-  const dir = mkdtempSync(join(tmpdir(), 'allocation-symbols-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const scores = join(dir, 'scores.json');
-  const snapshot = join(dir, 'snapshot.json');
-  writeFileSync(scores, JSON.stringify(group([8000])));
-  writeFileSync(snapshot, JSON.stringify({
-    asOf: now, marks: { [symbol]: mark(80000) },
-    account: { cashWon: 9600000, positions: { '000660': '0', '005380': '1' } }
-  }));
-  const preview = (...args) => JSON.parse(execFileSync(process.execPath, ['apps/cli/preview.js', scores, snapshot, ...args]));
-  assert.deepEqual(preview().map(row => row.symbol), [symbol, '005380']);
-  const [empty] = preview('000660');
-  assert.deepEqual([empty.symbol, empty.action, empty.heldShares], ['000660', 'HOLD', '0']);
 });
 
 test('replay preserves evidence order by event ID and never mutates supplied arrays', () => {

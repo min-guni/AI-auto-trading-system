@@ -1,22 +1,20 @@
 import {isEntry,runCLI} from '../../src/application/client.js';
-import { readFile } from 'node:fs/promises';
 import { publisherReader } from '../../src/adapters/publisher.js';
-import { loadJSON, loadNewsConfig, openNewsStore } from '../../src/news/runtime.js';
+import { loadNewsConfig, openNewsStore } from '../../src/news/runtime.js';
 import { collect, analyzePending } from '../../src/news/engine.js';
 import { loadUniverse } from '../../src/news/universe.js';
 
-const resource = path => new URL('../../'+path,import.meta.url);
 const print = value => ({value});
 export async function news(args) {
   const command = args[0] ?? 'help';
-  if (!['collect','analyze','run','watch','scores','universe','history','reanalyze','unblock','demo','retention','feeds'].includes(command)) {
-    const help = 'news -- collect | analyze | run | watch | scores | universe | history [건수] | reanalyze 사건 | unblock | feeds | retention [일수] | demo';
+  if (!['collect','analyze','run','scores','universe','history','reanalyze','unblock','retention','feeds'].includes(command)) {
+    const help = 'news -- collect | analyze | run | watch | scores | universe | history [건수] | reanalyze 사건 | unblock | feeds | retention [일수]';
     if (command === 'help') return print(help);
     throw new Error(help);
   }
   const limit = Number(args[1] ?? 10);
   if (!Number.isSafeInteger(limit) || limit < (command === 'retention' ? 0 : 1)) throw new Error('분석 건수는 양의 정수여야 합니다.');
-  const store = await openNewsStore(command === 'demo' ? ':memory:' : undefined);
+  const store = await openNewsStore();
   try {
     if (command === 'feeds') {
       const config = await loadNewsConfig();
@@ -24,15 +22,6 @@ export async function news(args) {
       return print(config.feeds.map(({url,publisher})=>({url,publisher,...status.get(url)})));
     }
     if (command === 'retention') return print(args[1] === undefined ? {days:store.retentionDays()} : store.applyRetention(limit));
-    if (command === 'demo') {
-      const now = () => Date.parse('2026-12-04T01:00:00Z');
-      const feed = { publisher:'가상',url:'https://example.org/feed' };
-      const xml = await readFile(resource('fixtures/sample.xml'));
-      const raw = await loadJSON(resource('fixtures/sample-analysis.json'));
-      await collect(store,[feed],{ now, fetcher:async () => new Response(xml) });
-      await analyzePending(store,{'005930':['삼성전자']},{ now, analyze:async () => ({ raw,analyzer:'fixture' }) });
-      return print({ mode:'fixture',scores:store.scores(now()) });
-    }
     if (command === 'universe') {
       const { stocks, sectors, ...metadata } = await loadUniverse(store, await loadNewsConfig());
       return print({ ...metadata, count: Object.keys(stocks).length, sectorCount: sectors?.length });
@@ -61,6 +50,5 @@ export async function news(args) {
 }
 if (isEntry(import.meta.url)) {
   const args = process.argv.slice(2);
-  const task = args[0] === 'demo' ? news(args).then(result=>console.log(JSON.stringify(result.value,(_,v)=>typeof v === 'bigint' ? String(v) : v,2))) : runCLI('news',args);
-  task.catch(error=>{console.error(error.message);process.exitCode=1;});
+  runCLI('news',args).catch(error=>{console.error(error.message);process.exitCode=1;});
 }

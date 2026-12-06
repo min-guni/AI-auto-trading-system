@@ -99,8 +99,8 @@ test('the packaged CLI also starts from a symlinked installation path',async t=>
   const {execFileSync} = await import('node:child_process');
   const path = await mkdtemp(join(tmpdir(),'paper-app-link-'));
   t.after(()=>rm(path,{recursive:true,force:true}));
-  const entry = join(path,'preview.js');
-  await symlink(new URL('../apps/cli/preview.js',import.meta.url),entry);
-  const plans = JSON.parse(execFileSync(process.execPath,[entry,'demo']));
-  assert.ok(plans.some(plan=>plan.action === 'BUY' && plan.orderShares === '15'));
+  const entry = join(path,'trade.js');
+  await symlink(new URL('../apps/cli/trade.js',import.meta.url),entry);
+  const orders=JSON.parse(execFileSync(process.execPath,[entry,'orders'],{env:{...process.env,NEWS_DB:join(path,'orders.sqlite')}}));
+  assert.deepEqual(orders,[]);
 });
