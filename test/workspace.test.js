@@ -91,3 +91,16 @@ test('invalidating an in-flight token prevents its late response from completing
   deliver(Response.json({token_type:'Bearer',access_token:'unused',expires_in:1000}));
   await assert.rejects(result,/변경/);
 });
+
+test('the packaged CLI also starts from a symlinked installation path',async t=>{
+  const {mkdtemp,symlink,rm} = await import('node:fs/promises');
+  const {join} = await import('node:path');
+  const {tmpdir} = await import('node:os');
+  const {execFileSync} = await import('node:child_process');
+  const path = await mkdtemp(join(tmpdir(),'paper-app-link-'));
+  t.after(()=>rm(path,{recursive:true,force:true}));
+  const entry = join(path,'preview.js');
+  await symlink(new URL('../apps/cli/preview.js',import.meta.url),entry);
+  const plans = JSON.parse(execFileSync(process.execPath,[entry,'demo']));
+  assert.ok(plans.some(plan=>plan.action === 'BUY' && plan.orderShares === '15'));
+});

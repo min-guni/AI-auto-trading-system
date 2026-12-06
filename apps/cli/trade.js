@@ -1,7 +1,6 @@
 import {readFileSync} from 'node:fs';
 import {portfolio} from '../../src/engines/trading/portfolio.js';
-import {pathToFileURL} from 'node:url';
-import {runCLI} from '../../src/application/client.js';
+import {isEntry,runCLI} from '../../src/application/client.js';
 import { loadNewsConfig, newsConfigPaths, openNewsStore } from '../../src/news/runtime.js';
 import { loadUniverse } from '../../src/news/universe.js';
 import { OrderEngine } from '../../src/engines/trading/orders.js';
@@ -50,7 +49,7 @@ export async function trade(argv) {
     return print({recovered,orders:await runSignals(engine,stocks,config.limits,undefined,sectors)});
   } finally { store.close(); }
 }
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (isEntry(import.meta.url)) {
   const args = process.argv.slice(2);
   runCLI('trade',args).catch(error=>{console.error(error.message);process.exitCode=1;});
 }

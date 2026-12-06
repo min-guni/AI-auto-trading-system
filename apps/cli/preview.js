@@ -1,5 +1,4 @@
-import {pathToFileURL} from 'node:url';
-import {runCLI} from '../../src/application/client.js';
+import {isEntry,runCLI} from '../../src/application/client.js';
 import { planAllocation } from '../../src/engines/allocation/plan.js';
 import { livePreview } from '../../src/engines/allocation/live.js';
 import { loadJSON, loadNewsConfig, openNewsStore, profile } from '../../src/news/runtime.js';
@@ -37,7 +36,7 @@ export async function preview(args) {
   return print(previews);
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (isEntry(import.meta.url)) {
   const args = process.argv.slice(2);
   const task = args.length && args[0] !== 'live' ? preview(args).then(result=>console.log(JSON.stringify(result.value,(_,v)=>typeof v === 'bigint' ? String(v) : v,2))) : runCLI('preview',args);
   task.catch(error=>{console.error(error.message);process.exitCode=1;});

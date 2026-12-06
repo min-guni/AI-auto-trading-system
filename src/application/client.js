@@ -1,6 +1,7 @@
 import { createConnection } from 'node:net';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { realpathSync } from 'node:fs';
 import { mkdir, lstat, realpath } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -8,6 +9,10 @@ import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 
 const local = name => fileURLToPath(new URL(name,import.meta.url));
+export function isEntry(url) {
+  return !!process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(url);
+}
+
 async function endpoint() {
   const path = resolve(process.env.NEWS_DB || join(homedir(),'Library/Application Support/news-paper-trading/news.sqlite'));
   await mkdir(dirname(path),{recursive:true,mode:0o700});

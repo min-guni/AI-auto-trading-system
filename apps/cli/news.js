@@ -1,5 +1,4 @@
-import {pathToFileURL} from 'node:url';
-import {runCLI} from '../../src/application/client.js';
+import {isEntry,runCLI} from '../../src/application/client.js';
 import { readFile } from 'node:fs/promises';
 import { publisherReader } from '../../src/adapters/publisher.js';
 import { loadJSON, loadNewsConfig, openNewsStore } from '../../src/news/runtime.js';
@@ -60,7 +59,7 @@ export async function news(args) {
       failed:[...rows,...jobs].some(row=>row.error)};
   } finally { store.close(); }
 }
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (isEntry(import.meta.url)) {
   const args = process.argv.slice(2);
   const task = args[0] === 'demo' ? news(args).then(result=>console.log(JSON.stringify(result.value,(_,v)=>typeof v === 'bigint' ? String(v) : v,2))) : runCLI('news',args);
   task.catch(error=>{console.error(error.message);process.exitCode=1;});
