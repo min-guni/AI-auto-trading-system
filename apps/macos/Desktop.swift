@@ -189,6 +189,65 @@ private struct EmptyLine:View {
     var body:some View { Label(message,systemImage:icon).foregroundStyle(.secondary).padding(.vertical,10) }
 }
 
+private struct HoldingRationale:View {
+    let position:Row
+    private func weight(_ raw:Any?) -> String {
+        Double(words(raw)).map { String(format:"%.2f%%",$0/100) } ?? "미산출"
+    }
+    private func points(_ raw:Any?) -> String {
+        Double(words(raw)).map { String(format:"%+.4f",$0) } ?? "미산출"
+    }
+    @ViewBuilder private func article(_ item:Row) -> some View {
+        if item["available"] as? Bool == true {
+            let source = words(item["sourceType"]) == "SECTOR" ? "섹터 뉴스" : "직접 뉴스"
+            let score = (item["score"] as? NSNumber).map { String(format:"%+.4f",$0.doubleValue/10000) } ?? "미산출"
+            Text(words(item["title"])).bold()
+            Text("\(source) · 반영 점수 \(score) · \(clockText(item["published"]))").foregroundStyle(.secondary)
+            if let reason = item["reason"] as? String, !reason.isEmpty { Text(reason) }
+            if let quote = item["quote"] as? String, !quote.isEmpty { Text("“\(quote)”") }
+            if let url = URL(string:words(item["url"])), ["https","http"].contains(url.scheme ?? "") { Link("기사 원문",destination:url) }
+        } else {
+            Text("기사 근거 기록 없음 · \(words(item["id"]))").foregroundStyle(.secondary)
+        }
+    }
+    private func breakdown(_ decision:Row) -> some View {
+        VStack(alignment:.leading,spacing:8) {
+            Text("판단 시각  \(clockText(decision["asOf"])) · \(stateText(decision["side"])) 체결 \(clockText(decision["filledAt"]))")
+            if words(decision["side"]) == "BUY" {
+                let limits = decision["limits"] as? Row
+                Text("종목 한도 \(weight(limits?["symbolBp"])) × 뉴스 점수 \(points(decision["score"])) → 목표 \(weight(decision["targetBp"]))")
+            } else {
+                Text("뉴스 점수가 −0.20 이하로 내려가 목표 비중을 0%로 설정했습니다.")
+            }
+            if let direct = decision["directMean"] as? NSNumber, let sector = decision["sectorAdjustment"] as? NSNumber {
+                Text("직접 뉴스 평균 \(points(direct)) · 섹터 뉴스 가중 기여 \(points(sector))")
+            }
+            Text("당시 보유 \(words(decision["heldBefore"]))주 · 목표 \(words(decision["targetShares"]))주 · 주문 \(words(decision["orderShares"]))주 · 누적 체결 \(words(decision["filled"]))주")
+            if let limits = decision["bindingLimits"] as? [String], !limits.isEmpty {
+                Text("수량을 결정한 한도  "+limits.joined(separator:" · "))
+            }
+            let evidence = decision["evidence"] as? [Row] ?? []
+            ForEach(evidence.indices,id:\.self) { i in
+                Divider()
+                article(evidence[i])
+            }
+        }.font(.callout).frame(maxWidth:.infinity,alignment:.leading).padding(.vertical,8).textSelection(.enabled)
+    }
+    var body:some View {
+        let actual = weight(position["actualWeightBp"])
+        if let decision = position["decision"] as? Row {
+            DisclosureGroup { breakdown(decision) } label:{
+                VStack(alignment:.leading,spacing:4) {
+                    Text("최근 체결 근거").fontWeight(.semibold)
+                    Text("당시 점수 \(points(decision["score"])) · 목표 \(weight(decision["targetBp"])) · 현재 비중 \(actual)").foregroundStyle(.secondary)
+                }
+            }
+        } else {
+            Text("현재 비중 \(actual) · 체결 당시 점수와 목표 비중 기록 없음").foregroundStyle(.secondary)
+        }
+    }
+}
+
 private struct DashboardView: View {
     @ObservedObject var runner: JobRunner
     @State private var page:Page = .trade
@@ -302,6 +361,7 @@ private struct DashboardView: View {
                         Spacer(); VStack(alignment:.trailing) {Text(money(row["valueWon"])).bold(); Text("평가손익 "+money(row["unrealizedWon"])+" · "+percent(row["returnBp"]))} }
                     Text("평균단가 "+money(row["averageCostWon"])+" · 현재가 "+money(row["priceWon"])+" · "+clockText(row["priceAt"])).font(.caption).foregroundStyle(.secondary)
                     if let why = row["reason"] as? String { Text(why).font(.caption).foregroundStyle(.secondary) }
+                    HoldingRationale(position:row).id(words(row["symbol"]))
                     if i < rows.count-1 { Divider() }
                 }
             }

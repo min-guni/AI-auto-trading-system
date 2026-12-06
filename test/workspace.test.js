@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {NewsStore} from '../src/adapters/store.js';
 import {OrderEngine} from '../src/engines/trading/orders.js';
 import {portfolio} from '../src/engines/trading/portfolio.js';
+import {runSignals} from "../src/engines/trading/auto.js";
 import {checkConnection,invalidateToken} from '../src/adapters/toss.js';
 
 const day = 86400000;
@@ -103,4 +104,55 @@ test('the packaged CLI also starts from a symlinked installation path',async t=>
   await symlink(new URL('../apps/cli/trade.js',import.meta.url),entry);
   const orders=JSON.parse(execFileSync(process.execPath,[entry,'orders'],{env:{...process.env,NEWS_DB:join(path,'orders.sqlite')}}));
   assert.deepEqual(orders,[]);
+});
+
+test('held assets explain the executed score and archived articles after correction and expiry',async t=>{
+  const store=database(t), engine=new OrderEngine(store,undefined,()=>at);
+  const symbol='005930';
+  const feed={publisher:'매체',url:'https://example.org/rss'};
+  for (const [i,[title,score,sourceType]] of [
+    ['기업 계약',7000,'DIRECT'],['산업 수요',1000,'SECTOR']
+  ].entries()) {
+    const item={title,text:title,url:'https://example.org/'+i,published:at,kind:'BODY'};
+    store.ingest(feed,[item],{etag:null,modified:null},i,at);
+    store.finish(store.claim(at),{signals:[{symbol,score,status:'VERIFIED',sourceType,
+      sector:sourceType === 'SECTOR' ? '반도체' : undefined,quote:title,reason:'당시 분석'}]},null,at);
+  }
+  const market={prices:async()=>({[symbol]:mark}),session:async()=>({start:at-1000,end:at+60000})};
+  const [order]=await runSignals(engine,undefined,{orderWon:400000},market);
+  assert.equal(order.state,'FILLED');
+  const options={prices:market.prices,now:()=>at};
+  const [holding]=(await portfolio(store,options)).positions;
+  assert.equal(holding.actualWeightBp,400n);
+  assert.equal(holding.decision.score,0.8);
+  assert.equal(holding.decision.targetBp,'1600');
+  assert.deepEqual(holding.decision.bindingLimits,['주문당 한도']);
+  assert.deepEqual(holding.decision.evidence.map(s=>[s.title,s.sourceType,s.reason,s.url]),[
+    ['기업 계약','DIRECT','당시 분석','https://example.org/0'],['산업 수요','SECTOR','당시 분석','https://example.org/1']
+  ]);
+  store.reanalyze(1);
+  store.finish(store.claim(at),{signals:[{symbol,score:-9000,status:'VERIFIED',quote:'정정 결과'}]},null,at);
+  const [later]=(await portfolio(store,{prices:async()=>({}),now:()=>at+2*day})).positions;
+  assert.equal(later.actualWeightBp,null);
+  assert.deepEqual(later.decision,holding.decision);
+  engine.enqueue({id:'manual',symbol,side:'BUY',shares:'1',price:'80000'});
+  await engine.advance('manual');
+  assert.equal((await portfolio(store,options)).positions[0].decision,null);
+});
+
+test('legacy averaged scores and missing evidence remain distinguishable on a capped sell',async t=>{
+  const store=database(t), engine=new OrderEngine(store,undefined,()=>at);
+  const symbol='005930';
+  engine.enqueue({id:'seed',symbol,side:'BUY',shares:'20',price:'80000'});
+  await engine.advance('seed');
+  const signalId='42/1/'+symbol;
+  store.scores=()=>[{symbol,evidence:[{signalId}]}];
+  const plan={asOf:at,targetBp:'0',score:{sum:'-4000',count:'2',signalIds:[signalId]},
+    limits:{symbolBp:'2000'},bindingLimits:['주문당 한도'],targetShares:'0',heldShares:'20',orderShares:'12'};
+  engine.enqueue({id:'sale',symbol,side:'SELL',shares:'12',price:'80000'},
+    {session:{start:at-1000,end:at+60000},marks:{[symbol]:mark},account:store.paperAccount(),plan});
+  await engine.advance('sale');
+  const [row]=(await portfolio(store,{prices:async()=>({[symbol]:mark}),now:()=>at})).positions;
+  assert.deepEqual([row.shares,row.actualWeightBp,row.decision.score,row.decision.targetBp],[8n,640n,-0.2,'0']);
+  assert.deepEqual(row.decision.evidence,[{id:signalId,available:false}]);
 });
