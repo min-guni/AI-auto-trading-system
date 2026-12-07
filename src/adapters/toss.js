@@ -1,6 +1,9 @@
 import {profile} from '../application/profile.js';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { readFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 
 const exec = promisify(execFile);
 const origin = 'https://openapi.tossinvest.com';
@@ -31,9 +34,48 @@ export async function tossCredentials(env = profile.getStore()?.auth ?? process.
   }
 }
 
+async function keychainRevision() {
+  try {
+    return await readFile(join(homedir(),'Library','Application Support','news-paper-trading','key-revision'),'utf8');
+  } catch (error) {
+    if (error.code === 'ENOENT') return '';
+    throw error;
+  }
+}
+
+export function savedKeyReader({load = () => tossCredentials({}), revision = keychainRevision} = {}) {
+  let entry;
+  return {
+    async get() {
+      const revisionBefore = await revision();
+      if (entry?.revision === revisionBefore) return entry.credentials;
+      const current = {revision:revisionBefore};
+      entry = current;
+      current.credentials = (async()=>{
+        try {
+          const keys = await load();
+          const revisionAfter = await revision();
+          if (entry !== current || revisionAfter !== revisionBefore) {
+            throw new Error('토스 인증 정보가 변경되었습니다. 다시 확인하세요.');
+          }
+          return keys;
+        } catch (error) {
+          if (entry === current) entry = undefined;
+          throw error;
+        }
+      })();
+      return current.credentials;
+    },
+    clear() { entry = undefined; }
+  };
+}
+
+const savedKeys = savedKeyReader();
+
 async function request(fetcher, path, options) {
   const endpoint = path.split('?')[0];
-  const group = endpoint === '/oauth2/token' ? 'AUTH' : endpoint === '/api/v1/prices' ? 'MARKET_DATA' : 'MARKET_INFO';
+  const group = { '/oauth2/token':'AUTH', '/api/v1/prices':'MARKET_DATA',
+    '/api/v1/stocks':'STOCK', '/api/v1/market-calendar/KR':'MARKET_INFO' }[endpoint];
   const blockedUntil = retryWindows.get(fetcher)?.get(group);
   if (blockedUntil > Date.now()) throw new Error('토스증권 '+group+' 조회 제한 · '+new Date(blockedUntil).toISOString()+' 이후 재시도');
   const response = await fetcher(origin + path, {
@@ -61,9 +103,10 @@ async function request(fetcher, path, options) {
 }
 
 export async function tossAccessToken(fetcher = fetch) {
-  const supplied = (profile.getStore()?.auth ?? process.env).TOSS_ACCESS_TOKEN;
-  if (supplied) return supplied;
-  return tokenFor(await tossCredentials(),fetcher);
+  const env = profile.getStore()?.auth ?? process.env;
+  if (env.TOSS_ACCESS_TOKEN) return env.TOSS_ACCESS_TOKEN;
+  const keys = env.TOSS_CLIENT_ID || env.TOSS_CLIENT_SECRET ? await tossCredentials(env) : await savedKeys.get();
+  return tokenFor(keys,fetcher);
 }
 
 async function tokenFor({client_id,client_secret},fetcher) {
@@ -138,22 +181,61 @@ export async function tossPrices(symbols, { fetcher = fetch, getToken = tossAcce
 
 export const tradingDate = at => new Intl.DateTimeFormat('sv-SE', { timeZone:'Asia/Seoul' }).format(at);
 
-export async function regularSession(date, token) {
-  const { result } = await request(fetch, '/api/v1/market-calendar/KR?date=' + date, {
-    headers:{ Authorization:'Bearer ' + token }
-  });
-  if (result?.today?.date !== date) throw new Error('토스 장 일정 기준일 불일치');
-  const regular = result.today.integrated?.regularMarket;
-  if (!regular) return null;
-  const start = Date.parse(regular.startTime), end = Date.parse(regular.endTime);
+function sessionBounds(startTime,endTime,date) {
+  const start = Date.parse(startTime), end = Date.parse(endTime);
   if (!Number.isFinite(start) || !Number.isFinite(end) || start >= end ||
       tradingDate(start) !== date || tradingDate(end) !== date) throw new Error('토스 장 일정 오류');
-  return { start, end };
+  return {start,end};
 }
 
-export function invalidateToken(fetcher = fetch) { tokenCache.delete(fetcher); }
+export async function tradingSession(date,token,at = Date.now(),fetcher = fetch) {
+  const { result } = await request(fetcher,'/api/v1/market-calendar/KR?date='+date,{
+    headers:{Authorization:'Bearer '+token}
+  });
+  if (result?.today?.date !== date) throw new Error('토스 장 일정 기준일 불일치');
+  const {regularMarket,afterMarket} = result.today.integrated ?? {};
+  if (regularMarket) {
+    const regular = sessionBounds(regularMarket.startTime,regularMarket.endTime,date);
+    if (regular.start <= at && at < regular.end) return {...regular,kind:'REGULAR'};
+  }
+  // Toss supplies the NXT auction end only on days with an NXT after-market.
+  if (!afterMarket?.singlePriceAuctionEndTime) return null;
+  const scheduled = sessionBounds(afterMarket.startTime,afterMarket.endTime,date);
+  const start = Date.parse(afterMarket.singlePriceAuctionEndTime);
+  if (!Number.isFinite(start) || start < scheduled.start || start >= scheduled.end) throw new Error('토스 장후 일정 오류');
+  const end = Math.min(scheduled.end,Date.parse(date+'T20:00:00+09:00'));
+  return start <= at && at < end ? {start,end,kind:'NXT_AFTER'} : null;
+}
 
-export async function checkConnection(pair, {fetcher=fetch, now=Date.now, session=regularSession}={}) {
+export async function tossNxtTradable(symbols,{fetcher=fetch,getToken=tossAccessToken}={}) {
+  const result = new Set(), codes = [...new Set(symbols)];
+  if (!codes.every(code=>typeof code === 'string' && /^[0-9A-Z]{6}$/u.test(code))) throw new Error('국내 종목 코드 오류');
+  if (!codes.length) return result;
+  const token = await getToken(fetcher);
+  for (let offset=0; offset<codes.length; offset+=200) {
+    const batch = codes.slice(offset,offset+200);
+    const {result:stocks} = await request(fetcher,'/api/v1/stocks?symbols='+batch.join(','),{
+      headers:{Authorization:'Bearer '+token}
+    });
+    if (!Array.isArray(stocks)) throw new Error('토스증권 종목 조회 응답 오류');
+    const seen = new Set();
+    for (const row of stocks) {
+      if (!row || !batch.includes(row.symbol) || seen.has(row.symbol)) throw new Error('토스증권 종목 조회 불일치 또는 중복');
+      seen.add(row.symbol);
+      const detail = row.koreanMarketDetail;
+      if (row.status === 'ACTIVE' && row.currency === 'KRW' && detail?.nxtSupported === true &&
+          detail.nxtTradingSuspended === false && detail.liquidationTrading === false) result.add(row.symbol);
+    }
+  }
+  return result;
+}
+
+export function invalidateToken(fetcher = fetch) {
+  savedKeys.clear();
+  tokenCache.delete(fetcher);
+}
+
+export async function checkConnection(pair, {fetcher=fetch, now=Date.now, session=tradingSession}={}) {
   const token = pair ? await tokenFor(pair,fetcher) : await tossAccessToken(fetcher);
   const marks = await tossPrices(['005930'],{fetcher,getToken:()=>token});
   const mark = marks['005930'];
@@ -162,7 +244,7 @@ export async function checkConnection(pair, {fetcher=fetch, now=Date.now, sessio
     throw new Error('기준 종목의 원화 현재가를 확인할 수 없습니다.');
   }
   const at = now(), stamp = Date.parse(mark.timestamp);
-  const hours = await session(tradingDate(at),token);
+  const hours = await session(tradingDate(at),token,at,fetcher);
   const ready = hours && hours.start <= at && at < hours.end &&
     hours.start <= stamp && stamp < hours.end && at-stamp >= -2000 && at-stamp <= 60000;
   return {connected:true, status:ready ? '연결됨 · 주문용 시세 확인' : '연결됨 · 주문용 시세 대기',

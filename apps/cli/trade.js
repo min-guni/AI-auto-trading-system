@@ -3,15 +3,16 @@ import {isEntry,runCLI} from '../../src/application/client.js';
 import { loadNewsConfig, openNewsStore } from '../../src/news/runtime.js';
 import { loadUniverse } from '../../src/news/universe.js';
 import { OrderEngine } from '../../src/engines/trading/orders.js';
+import { buyableSectors, saveTradingPolicy, tradingPolicy } from '../../src/engines/trading/policy.js';
 import { runSignals } from '../../src/engines/trading/auto.js';
 import {profile} from '../../src/application/profile.js';
 
 const print = value => ({value});
 export async function trade(argv) {
   const [command,...args] = argv;
-  const arity = {receipt:1,account:0,portfolio:0,overview:0,orders:0,resume:0,run:0};
+  const arity = {receipt:1,account:0,portfolio:0,overview:0,orders:0,resume:0,policy:0,'set-policy':1,sectors:0,run:0};
   if (!Object.hasOwn(arity,command) || args.length !== arity[command]) {
-    throw new Error('trade -- receipt ID | account | orders | resume | run | watch');
+    throw new Error('trade -- receipt ID | account | orders | resume | policy | set-policy JSON | sectors | run | watch');
   }
   const store = await openNewsStore();
   try {
@@ -25,11 +26,21 @@ export async function trade(argv) {
       return print({ order, events:store.db.prepare('SELECT at,state,details FROM trade_events WHERE id=? ORDER BY seq')
         .all(order.id).map(e=>({...e,details:JSON.parse(e.details)})) });
     }
-    const recovered = await engine.resume();
-    if (command === 'resume') return print(recovered);
+    if (command === 'set-policy') return print(saveTradingPolicy(store,JSON.parse(args[0])));
+    if (command === 'resume') return print(await engine.resume());
+    const recovered = command === 'run' ? await engine.resume() : [];
     const config = await loadNewsConfig();
+    if (command === 'policy') return print(tradingPolicy(store,config));
     const {stocks,sectors} = await loadUniverse(store,config);
-    return print({recovered,orders:await runSignals(engine,stocks,config.limits,undefined,sectors,profile.getStore()?.signal)});
+    if (command === 'sectors') {
+      return print({sectors:buyableSectors(sectors).map(({id,name,suppliers})=>({id,name,count:Object.keys(suppliers).filter(code=>Object.hasOwn(stocks,code)).length}))
+        .filter(row=>row.count).sort((a,b)=>a.name.localeCompare(b.name,'ko'))});
+    }
+    const policy = tradingPolicy(store,config);
+    const stopSignal = profile.getStore()?.signal;
+    const policyUnchanged = () => JSON.stringify(tradingPolicy(store,config)) === JSON.stringify(policy);
+    return print({recovered,orders:await runSignals(engine,stocks,policy.limits,undefined,sectors,stopSignal,
+      {buySectors:policy.buySectors,policyUnchanged})});
   } finally { store.close(); }
 }
 if (isEntry(import.meta.url)) {

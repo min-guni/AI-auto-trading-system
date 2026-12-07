@@ -156,3 +156,23 @@ test('legacy averaged scores and missing evidence remain distinguishable on a ca
   assert.deepEqual([row.shares,row.actualWeightBp,row.decision.score,row.decision.targetBp],[8n,640n,-0.2,'0']);
   assert.deepEqual(row.decision.evidence,[{id:signalId,available:false}]);
 });
+
+test('trading policy CLI saves caps and selected sectors for the account and rejects invalid values',async t=>{
+  const {mkdtemp,rm,writeFile} = await import('node:fs/promises');
+  const {join} = await import('node:path');
+  const {tmpdir} = await import('node:os');
+  const {execFileSync} = await import('node:child_process');
+  const dir=await mkdtemp(join(tmpdir(),'paper-policy-'));
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  const config=join(dir,'news.json');
+  await writeFile(config,JSON.stringify({feeds:[],stocks:{'005930':['삼성전자']},limits:{symbolBp:1250}}));
+  const cli=(...args)=>JSON.parse(execFileSync(process.execPath,['apps/cli/trade.js',...args],
+    {env:{...process.env,NEWS_CONFIG:config,NEWS_DB:join(dir,'policy.sqlite')},stdio:['ignore','pipe','pipe']}));
+  assert.equal(cli('policy').limits.symbolBp,'1250');
+  assert.deepEqual(cli('sectors').sectors,[{id:'sector:hbm',name:'HBM',count:1}]);
+  const request={limits:{symbolBp:'650',stocksBp:'7000',minCashBp:'2400',orderWon:'150000'},buySectors:['sector:hbm']};
+  assert.deepEqual(cli('set-policy',JSON.stringify(request)),request);
+  assert.deepEqual(cli('policy'),request);
+  assert.throws(()=>cli('set-policy','{"limits":{"symbolBp":10001}}'));
+  assert.deepEqual(cli('policy'),request);
+});

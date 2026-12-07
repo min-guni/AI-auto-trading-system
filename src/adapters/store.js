@@ -12,6 +12,7 @@ export class NewsStore {
     this.db.exec(`
       PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;
       CREATE TABLE IF NOT EXISTS krx_universe(id INTEGER PRIMARY KEY CHECK(id=1), day TEXT NOT NULL, list TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS trading_policy(id INTEGER PRIMARY KEY CHECK(id=1), policy TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS paper_account(id INTEGER PRIMARY KEY CHECK(id=1), cash_won TEXT NOT NULL, positions TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS feeds(url TEXT PRIMARY KEY, etag TEXT, modified TEXT, revision INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY, version INTEGER NOT NULL, created INTEGER NOT NULL);

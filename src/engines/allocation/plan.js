@@ -69,7 +69,7 @@ export function markAt(mark, asOf) {
   return { reason: '양의 정수 원화 가격 필요' };
 }
 
-function policyFor(limits) {
+export function allocationLimits(limits) {
   record(limits, '한도');
   for (const key of Object.keys(limits)) {
     if (!Object.hasOwn(defaultLimits, key)) throw new Error('알 수 없는 한도: ' + key);
@@ -93,7 +93,7 @@ export function planAllocation({ scores, symbol, marks, account, limits = {}, as
   if (!Number.isFinite(now)) throw new Error('미리보기 기준 시각이 필요합니다.');
   const { cashWon: cash, positions } = parseAccount(account);
   const quotes = record(marks ?? {}, '종목별 시세');
-  const policy = policyFor(limits);
+  const policy = allocationLimits(limits);
   const score = selectScore(scores, symbol, now);
   const mark = markAt(quotes[symbol], now);
   let held = 0n;

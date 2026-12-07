@@ -184,3 +184,73 @@ test('definitive broker rejection releases reservations; mismatched fill identit
   assert.equal((await ctx.engine.advance('o2')).state,'OPEN');
   assert.deepEqual(ctx.store.paperAccount(),{cashWon:'10000000',positions:{}});
 });
+
+test('selected sectors gate all new buys, preserve eligible sells, and use the saved position limit',async t=>{
+  const {engine,store}=setup(t);
+  const buy='005930', excluded='000660', sell='373220';
+  const topics=[
+    {id:'sector:hbm',suppliers:{[buy]:'source'}},
+    {id:'sector:battery',suppliers:{[sell]:'source'}}
+  ];
+  const stocks={[buy]:['삼성전자'],[excluded]:['SK하이닉스'],[sell]:['LG에너지솔루션']};
+  await engine.advance(engine.enqueue({id:'seed',symbol:sell,side:'BUY',shares:'5',price:'80000'}).id);
+  store.scores=()=>[[buy,8000],[excluded,8000],[sell,-8000]].map(([symbol,score],i)=>({
+    symbol,band:score>0 ? 'POSITIVE' : 'NEGATIVE',
+    evidence:[{event:i+1,version:1,signalId:[i+1,1,symbol].join('/'),published:initial,score}]
+  }));
+  const calls=[];
+  const market={session:async()=>({start:initial-1000,end:initial+60000}),prices:async symbols=>{
+    calls.push(symbols);
+    return Object.fromEntries(symbols.map(symbol=>[symbol,{lastPrice:'80000',currency:'KRW',timestamp:new Date(initial).toISOString()}]));
+  }};
+  const orders=await runSignals(engine,stocks,{symbolBp:1000},market,topics,undefined,{buySectors:['sector:hbm']});
+  assert.deepEqual(orders.map(o=>[o.symbol,o.side,o.shares]),[[buy,'BUY','10'],[sell,'SELL','5']]);
+  assert.deepEqual(calls,[[buy,sell],[sell]]);
+});
+
+test('empty selection or a changed policy during price retrieval cannot create a buy',async t=>{
+  const {engine,store}=setup(t);
+  const symbol='005930', topics=[{id:'sector:hbm',suppliers:{[symbol]:'source'}}];
+  store.scores=()=>[{symbol,band:'POSITIVE',evidence:[
+    {event:1,version:1,signalId:'1/1/005930',published:initial,score:8000}
+  ]}];
+  assert.deepEqual(await runSignals(engine,{}, {},{session:assert.fail},topics,undefined,{buySectors:[]}),[]);
+  let unchanged=true;
+  const market={session:async()=>({start:initial-1000,end:initial+60000}),prices:async()=>{
+    unchanged=false;
+    return {[symbol]:{lastPrice:'80000',currency:'KRW',timestamp:new Date(initial).toISOString()}};
+  }};
+  assert.deepEqual(await runSignals(engine,{}, {},market,topics,undefined,
+    {buySectors:['sector:hbm'],policyUnchanged:()=>unchanged}),[]);
+  assert.deepEqual(store.paperAccount(),{cashWon:'10000000',positions:{}});
+});
+
+test('NXT after-market fills eligible buys and sells and skips blocked or stale candidates',async t=>{
+  const {store}=setup(t);
+  const when=Date.parse('2026-12-04T17:00:00+09:00'), engine=new OrderEngine(store,undefined,()=>when);
+  const active=['005930','000660','373220','005380'];
+  const [buy,sell,blocked,stale]=active;
+  await engine.advance(engine.enqueue({id:'held',symbol:sell,side:'BUY',shares:'5',price:'80000'}).id);
+  store.scores=()=>active.map((symbol,i)=>({
+    symbol,band:symbol===sell ? 'NEGATIVE' : 'POSITIVE',
+    evidence:[{event:i+1,version:1,signalId:[i+1,1,symbol].join('/'),published:when,score:symbol===sell ? -8000 : 8000}]
+  }));
+  const session={start:Date.parse('2026-12-04T15:40:00+09:00'),end:Date.parse('2026-12-04T20:00:00+09:00'),kind:'NXT_AFTER'};
+  const quoted=[];
+  const market={session:async()=>session,nxtTradable:async codes=>{
+    assert.deepEqual(codes,active);
+    return new Set([buy,sell,stale]);
+  },prices:async symbols=>{
+    quoted.push(symbols);
+    return Object.fromEntries(symbols.map(symbol=>[symbol,{lastPrice:'80000',currency:'KRW',
+      timestamp:new Date(symbol===stale ? when-61000 : when).toISOString()}]));
+  }};
+  const orders=await runSignals(engine,undefined,{},market);
+  assert.deepEqual(orders.map(o=>[o.symbol,o.side,o.shares,o.state]),[
+    [buy,'BUY','20','FILLED'],[sell,'SELL','5','FILLED']
+  ]);
+  assert.deepEqual(quoted,[[buy,sell],[sell],[stale,buy]]);
+  assert.equal(JSON.parse(orders[0].context).session.kind,'NXT_AFTER');
+  assert.deepEqual(await runSignals(new OrderEngine(store,undefined,()=>session.end),undefined,{},
+    {...market,nxtTradable:assert.fail,prices:assert.fail}),[]);
+});

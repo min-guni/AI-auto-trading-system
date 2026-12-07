@@ -130,7 +130,10 @@ struct KeyRevision {
         if let expected, expected != revision { throw SettingsError("다른 창에서 인증 정보가 변경되었습니다. 다시 확인해 주세요.") }
         guard let change else { return revision }
         let next = UUID().uuidString
-        try next.write(to:path,atomically:true,encoding:.utf8)
+        // Publish the completed change as a separate revision in case another
+        // engine tried reading while the keychain operation was in progress.
+        try UUID().uuidString.write(to:path,atomically:true,encoding:.utf8)
+        defer { try? next.write(to:path,atomically:true,encoding:.utf8) }
         try change()
         return next
     }

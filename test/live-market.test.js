@@ -7,7 +7,7 @@ import { analyzePending } from '../src/news/engine.js';
 import { companyMatcher } from '../src/news/company_names.js';
 import { OrderEngine } from '../src/engines/trading/orders.js';
 import { runSignals } from '../src/engines/trading/auto.js';
-import { tossAccessToken, tossPrices } from '../src/adapters/toss.js';
+import { tossAccessToken, tossPrices, tossNxtTradable, tradingSession } from '../src/adapters/toss.js';
 
 const now = Date.parse('2026-12-04T10:00:00+09:00');
 const stocks = { '0175C0':['유캐스트'], '034730':['SK'], '000660':['SK하이닉스'] };
@@ -168,4 +168,46 @@ test('articleBody microdata excludes captions, scripts and text outside the body
     '</p><script>hidden()</script></div><div>다른 기사</div>';
   const body = execFileSync('python3',['src/adapters/feed_parser.py','article'],{input:html});
   assert.equal(JSON.parse(body),text);
+});
+
+test('Toss calendar applies the NXT auction boundary, 20:00 cutoff and holiday',async()=>{
+  const date='2026-12-07';
+  const at=time=>Date.parse(date+'T'+time+'+09:00');
+  const hour=time=>date+'T'+time+'+09:00';
+  const regularMarket={startTime:hour('09:00:00'),endTime:hour('15:30:00')};
+  const afterMarket={startTime:hour('15:30:00'),singlePriceAuctionEndTime:hour('15:40:00'),endTime:hour('20:00:00')};
+  const schedule=integrated=>async(url,options)=>{
+    assert.equal(new URL(url).searchParams.get('date'),date);
+    assert.equal(options.headers.Authorization,'Bearer test');
+    return Response.json({result:{today:{date,integrated}}});
+  };
+  const open=time=>tradingSession(date,'test',at(time),schedule({regularMarket,afterMarket}));
+  assert.equal((await open('15:29:59')).kind,'REGULAR');
+  assert.equal(await open('15:30:00'),null);
+  assert.equal(await open('15:39:59'),null);
+  assert.deepEqual(await open('15:40:00'),{start:at('15:40:00'),end:at('20:00:00'),kind:'NXT_AFTER'});
+  assert.equal((await open('19:59:59')).kind,'NXT_AFTER');
+  assert.equal(await open('20:00:00'),null);
+  assert.equal(await tradingSession(date,'test',at('17:00:00'),schedule({afterMarket:{...afterMarket,singlePriceAuctionEndTime:null}})),null);
+  assert.equal(await tradingSession(date,'test',at('17:00:00'),schedule(null)),null);
+});
+
+test('NXT selects active KRW listings with confirmed support and no NXT suspension',async()=>{
+  const eligible={liquidationTrading:false,nxtSupported:true,nxtTradingSuspended:false};
+  const rows=[
+    {symbol:'005930',status:'ACTIVE',currency:'KRW',koreanMarketDetail:eligible},
+    {symbol:'000660',status:'ACTIVE',currency:'KRW',koreanMarketDetail:{...eligible,nxtSupported:false}},
+    {symbol:'373220',status:'ACTIVE',currency:'KRW',koreanMarketDetail:{...eligible,nxtTradingSuspended:true}},
+    {symbol:'005380',status:'ACTIVE',currency:'KRW',koreanMarketDetail:{...eligible,nxtTradingSuspended:null}},
+    {symbol:'005490',status:'DELISTED',currency:'KRW',koreanMarketDetail:eligible},
+    {symbol:'000270',status:'ACTIVE',currency:'KRW',koreanMarketDetail:{...eligible,liquidationTrading:true}},
+  ];
+  const symbols=[...rows.map(row=>row.symbol),'0175C0'];
+  const tradable=await tossNxtTradable(symbols,{getToken:async()=>'test',fetcher:async(url,options)=>{
+    assert.equal(new URL(url).pathname,'/api/v1/stocks');
+    assert.equal(new URL(url).searchParams.get('symbols'),symbols.join(','));
+    assert.equal(options.headers.Authorization,'Bearer test');
+    return Response.json({result:rows});
+  }});
+  assert.deepEqual([...tradable],['005930']);
 });

@@ -71,6 +71,14 @@ export async function runCLI(script,args) {
     console.log(JSON.stringify(result.value));
     return;
   }
+  if (script === 'connection' && args[0] === 'keep-alive') {
+    for (;;) {
+      try { await engineRequest(script,args); }
+      catch (error) { console.error(error.message); }
+      // An engine from a previous installation may still be shutting down.
+      await delay(95000);
+    }
+  }
   const watching = args[0] === 'watch';
   do {
     try {

@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync,readFileSync,writeFileSync,rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { tossCredentials } from '../src/adapters/toss.js';
+import { savedKeyReader, tossCredentials } from '../src/adapters/toss.js';
 import { loadNewsConfig } from '../src/news/runtime.js';
 
 test('Toss reads the saved pair together, preserves environment precedence and legacy keys', async () => {
@@ -21,6 +21,43 @@ test('Toss reads the saved pair together, preserves environment precedence and l
   for (const broken of [async ()=>'bad-secret-text',async ()=>{throw new Error('keychain locked');}]) {
     await assert.rejects(tossCredentials({},broken),{message:/npm run settings/});
   }
+});
+
+test('saved Toss keys are read once until the keychain settings change',async()=>{
+  let revision = 'first', reads = 0;
+  const reader = savedKeyReader({revision:async()=>revision,load:async()=>{
+    reads++;
+    return {client_id:'test',client_secret:revision};
+  }});
+  const results = await Promise.all(Array.from({length:10},()=>reader.get()));
+  assert.equal(reads,1);
+  assert.deepEqual(results.map(keys=>keys.client_secret),Array(10).fill('first'));
+  assert.equal((await reader.get()).client_secret,'first');
+  assert.equal(reads,1);
+  revision = 'replacement';
+  assert.equal((await reader.get()).client_secret,'replacement');
+  assert.equal(reads,2);
+  reader.clear();
+  await reader.get();
+  assert.equal(reads,3);
+});
+
+test('clearing the credential cache discards a late keychain read and permits retry',async()=>{
+  let release;
+  let enter;
+  const opened = new Promise(resolve=>{enter=resolve;});
+  let reads = 0;
+  const reader = savedKeyReader({revision:async()=>'',load:async()=>{
+    if (++reads > 1) return {client_id:'test',client_secret:'replacement'};
+    enter();
+    return new Promise(resolve=>{release=resolve;});
+  }});
+  const first = reader.get();
+  await opened;
+  reader.clear();
+  release({client_id:'test',client_secret:'removed'});
+  await assert.rejects(first,/인증 정보가 변경/);
+  assert.equal((await reader.get()).client_secret,'replacement');
 });
 
 test('native settings writer and Node config loader agree across restarts and custom profiles', {skip:process.platform !== 'darwin'}, async t=>{

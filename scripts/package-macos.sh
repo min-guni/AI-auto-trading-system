@@ -34,9 +34,9 @@ cat > "$contents/Info.plist" <<'PLIST'
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
-  <string>0.2.1</string>
+  <string>0.2.5</string>
   <key>CFBundleVersion</key>
-  <string>3</string>
+  <string>7</string>
   <key>LSMinimumSystemVersion</key>
   <string>13.0</string>
   <key>NSHighResolutionCapable</key>
@@ -45,7 +45,7 @@ cat > "$contents/Info.plist" <<'PLIST'
 </plist>
 PLIST
 
-cat "$project_root/apps/macos/Settings.swift" "$project_root/apps/macos/Desktop.swift" > "$stage/main.swift"
+cat "$project_root/apps/macos/Settings.swift" "$project_root/apps/macos/Strategy.swift" "$project_root/apps/macos/Desktop.swift" > "$stage/main.swift"
 for arch in arm64 x86_64; do
   xcrun swiftc -D DESKTOP_APP -O -target "$arch-apple-macosx13.0" \
     -module-cache-path "$stage/module-cache" "$stage/main.swift" -o "$stage/$arch"

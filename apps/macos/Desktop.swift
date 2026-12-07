@@ -29,7 +29,7 @@ private struct DesktopPaths {
 }
 
 private enum TaskSlot: CaseIterable {
-    case automation, account, history, orders, scores, detail, feeds
+    case lifetime, automation, account, history, orders, scores, detail, feeds
 }
 
 @MainActor
@@ -145,10 +145,10 @@ private final class JobRunner: ObservableObject {
 private typealias Row = [String:Any]
 
 private enum Page:String, CaseIterable {
-    case trade = "자동매매", assets = "내 자산", news = "뉴스 분석", settings = "설정"
+    case trade = "자동매매", strategy = "투자 전략", assets = "내 자산", news = "뉴스 분석", settings = "설정"
     var icon:String {
         switch self { case .assets:return "wallet.pass.fill"; case .news:return "newspaper.fill"
-        case .trade:return "arrow.left.arrow.right"; case .settings:return "slider.horizontal.3" }
+        case .trade:return "arrow.left.arrow.right"; case .strategy:return "chart.pie.fill"; case .settings:return "slider.horizontal.3" }
     }
 }
 
@@ -298,7 +298,8 @@ private struct DashboardView: View {
                     .buttonStyle(.plain).foregroundStyle(.secondary)
             }.padding(18).frame(width:182).background(Color(nsColor:.controlBackgroundColor))
             Divider()
-            if page == .settings { SettingsView(file:runner.paths.feeds,project:runner.paths.project) }
+            if page == .strategy { StrategyView(project:runner.paths.project) }
+            else if page == .settings { SettingsView(file:runner.paths.feeds,project:runner.paths.project) }
             else {
                 ScrollView {
                     VStack(alignment:.leading,spacing:18) {
@@ -312,7 +313,7 @@ private struct DashboardView: View {
                                 Button("새로고침") { if page == .news { newsRows() } else { orderRows() } }
                             }
                         }.padding(.bottom,4)
-                        switch page { case .assets:accountView; case .news:newsView; case .trade:tradeView; case .settings:EmptyView() }
+                        switch page { case .assets:accountView; case .news:newsView; case .trade:tradeView; case .strategy,.settings:EmptyView() }
                     }.padding(28).frame(maxWidth:1060)
                 }.frame(maxWidth:.infinity)
             }
@@ -414,6 +415,9 @@ private struct DashboardView: View {
            let context = (try? JSONSerialization.jsonObject(with:data)) as? Row {
             let code = words(order["symbol"])
             let quote = (context["marks"] as? Row)?[code] as? Row
+            if (context["session"] as? Row)?["kind"] as? String == "NXT_AFTER" {
+                Text("NXT 애프터마켓").font(.caption).foregroundStyle(.secondary)
+            }
             Text("체결 기준 시세  "+clockText(quote?["timestamp"])+" · "+money(quote?["lastPrice"]))
             if let plan = context["plan"] as? Row, let signals = (plan["score"] as? Row)?["signalIds"] as? [String] {
                 Text("근거 신호  "+signals.joined(separator:", ")).font(.caption).foregroundStyle(.secondary)
@@ -442,7 +446,7 @@ private struct DashboardView: View {
                     VStack(alignment:.leading,spacing:6) {
                         Label(stopping ? "중지 중" : running ? "자동매매 실행 중" : "자동매매 정지",systemImage:running ? "waveform.path.ecg" : "pause.circle")
                             .font(.title3.bold())
-                        Text("토스 시세 · 모의 계좌 체결").foregroundStyle(.secondary)
+                        Text("토스 시세 · 정규장과 NXT 애프터마켓 모의 체결").foregroundStyle(.secondary)
                     }
                     Spacer()
                     Button(running ? "자동매매 중지" : "자동매매 시작") {
@@ -510,6 +514,7 @@ private func launchDesktop() {
     window.contentView = NSHostingView(rootView: view)
     window.center()
     window.makeKeyAndOrderFront(nil)
+    runner.start(.lifetime,title:"계좌 엔진 연결",script:"connection",arguments:["keep-alive"])
     app.activate(ignoringOtherApps: true)
     withExtendedLifetime(delegate) { app.run() }
 }

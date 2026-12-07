@@ -4,12 +4,17 @@ import { news } from '../../apps/cli/news.js';
 import { trade } from '../../apps/cli/trade.js';
 import { checkConnection, invalidateToken } from '../adapters/toss.js';
 import { profile } from '../news/runtime.js';
+import { once } from 'node:events';
 
 const path = process.argv[2];
 const running = new Map();
-async function dispatch({script,args,pair,config}) {
+async function dispatch({script,args,pair,config,signal}) {
   if (!Array.isArray(args) || !args.every(x=>typeof x === 'string')) throw new Error('명령 형식 오류');
   if (script === 'connection') {
+    if (args[0] === 'keep-alive') {
+      if (!signal.aborted) await once(signal,'abort');
+      return {value:true};
+    }
     if (args[0] === 'invalidate') { invalidateToken(); return {value:true}; }
     if (args[0] === 'verify-input' && !(pair?.client_id?.trim() && pair?.client_secret?.trim())) throw new Error('두 키를 입력하세요.');
     if (!['verify-input','check'].includes(args[0])) throw new Error('연결 명령 오류');
@@ -47,7 +52,8 @@ const server = createServer(socket=>{
     let result;
     try {
       const request = JSON.parse(buffer);
-      result = await profile.run({...request,signal:controller.signal},()=>dispatch(request));
+      const context = {...request,signal:controller.signal};
+      result = await profile.run(context,()=>dispatch(context));
     }
     catch (error) { result = {error:error.message}; }
     if (!socket.destroyed) socket.end(JSON.stringify(result,(_,v)=>typeof v === 'bigint' ? String(v) : v));
