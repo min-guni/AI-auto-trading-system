@@ -2,6 +2,10 @@
 
 macOS에서 RSS 뉴스를 수집하고 Codex로 기사 근거를 분석해 국내 상장 종목의 점수를 계산하는 프로그램이다. 뉴스 점수와 토스증권 현재가로 매수·매도·관망을 판단하며, 모의 주문과 잔고를 로컬 SQLite에 저장한다. **토스 연동은 현재가와 장 일정 조회에 사용한다. 실계좌 주문과 잔고 연동은 후속 구현 범위다.**
 
+**[macOS 앱 다운로드 (ZIP)](https://github.com/min-guni/AI-auto-trading-system/releases/latest/download/news-paper-trading-mac.zip)** · [Homebrew 설치](#homebrew로-설치하기) · [버전별 릴리스](https://github.com/min-guni/AI-auto-trading-system/releases)
+
+지원 환경은 macOS 13 이상이며 Apple Silicon과 Intel에서 실행할 수 있다.
+
 ## 1. 설치와 첫 실행
 
 ### Homebrew로 설치하기
@@ -16,9 +20,9 @@ brew tap min-guni/news-paper-trading https://github.com/min-guni/AI-auto-trading
 
 릴리스 ZIP에는 로컬 ad hoc 서명이 적용돼 있다. macOS가 처음 실행을 차단하면 앱의 출처를 확인하고 **시스템 설정 → 개인정보 보호 및 보안**에서 해당 앱의 열기를 승인한다. [Apple 앱 열기 안내](https://support.apple.com/en-us/102445)
 
-### macOS 앱으로 열기
+### ZIP으로 설치하기
 
-`news-paper-trading-mac.zip`을 Finder에서 풀고 **뉴스 모의매매.app**을 더블클릭한다. 앱은 Apple Silicon과 Intel의 macOS 13 이상을 대상으로 한다. 아래 표의 Node.js와 Python 3가 설치되어 있어야 하며, 실제 분석에는 Codex CLI 로그인, 시세 조회에는 토스 인증키가 필요하다. Finder에서 시작한 앱은 일반적인 Node.js 설치 위치인 `/opt/homebrew/bin`, `/usr/local/bin`과 시스템 경로에서 실행 도구를 찾는다.
+상단 링크에서 받은 `news-paper-trading-mac.zip`을 Finder에서 푼다. **뉴스 모의매매.app**을 **응용 프로그램** 폴더로 옮겨 연다. ZIP으로 설치할 때는 Node.js 22.13 이상과 Python 3가 필요하다. 실제 분석에는 Codex CLI 로그인, 시세 조회에는 토스 인증키가 필요하다. Finder에서 시작한 앱은 일반적인 Node.js 설치 위치인 `/opt/homebrew/bin`, `/usr/local/bin`과 시스템 경로에서 실행 도구를 찾는다.
 
 - 첫 화면인 **자동매매**에서 **자동매매 시작**을 누르면 RSS 수집·분석과 주문 감시가 함께 시작된다. 유효한 신호가 생기면 정규장·NXT 장후 시세와 투자 한도를 확인해 자동으로 모의 체결한다. 주문 내역을 펼쳐 체결 영수증과 전후 잔고를 확인한다.
 - **내 자산**에서 모의 계좌의 현금, 보유 수량, 평균단가, 평가손익과 누적 실현손익을 확인한다. 각 보유 종목의 **최근 체결 근거**를 펼치면 당시 뉴스 점수·목표 비중, 직접·섹터 점수, 수량에 적용된 한도와 기사 인용을 확인한다. 근거는 해당 체결이 참조한 기사 버전에서 읽는다. 현재 비중은 같은 평가 시점의 종목 평가액을 계좌 총자산으로 나눈 값이다. 수동 주문 등 당시 근거가 없는 경우에는 기록 없음으로 표시한다. 처음에는 로컬 잔고를 읽는다. **시세로 평가**를 누르면 보유 종목의 토스 현재가를 조회한다. 평가에 필요한 시세가 없거나 오래됐으면 해당 종목과 계좌 합계에 미산출을 표시한다.
