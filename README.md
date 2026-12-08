@@ -4,6 +4,18 @@ macOS에서 RSS 뉴스를 수집하고 Codex로 기사 근거를 분석해 국�
 
 ## 1. 설치와 첫 실행
 
+### Homebrew로 설치하기
+
+Homebrew가 설치된 맥에서 아래 한 줄을 실행한다. GitHub Releases에 게시된 설치 파일을 받아 응용 프로그램 폴더에 설치한다.
+
+```sh
+brew tap min-guni/news-paper-trading https://github.com/min-guni/AI-auto-trading-system && brew install --cask min-guni/news-paper-trading/news-paper-trading
+```
+
+설치 후 **응용 프로그램 → 뉴스 모의매매**를 연다. Homebrew가 Node.js와 Python을 함께 설치한다. 실제 기사 분석은 Codex CLI 로그인, 토스 시세 조회는 저장된 인증 정보가 필요하다. 업데이트할 때는 `brew update && brew upgrade --cask min-guni/news-paper-trading/news-paper-trading`을 실행한다. 계좌·주문 이력과 설정은 사용자 데이터 폴더와 키체인에 저장된다. [Homebrew 탭 안내](https://docs.brew.sh/Taps)
+
+릴리스 ZIP에는 로컬 ad hoc 서명이 적용돼 있다. macOS가 처음 실행을 차단하면 앱의 출처를 확인하고 **시스템 설정 → 개인정보 보호 및 보안**에서 해당 앱의 열기를 승인한다. [Apple 앱 열기 안내](https://support.apple.com/en-us/102445)
+
 ### macOS 앱으로 열기
 
 `news-paper-trading-mac.zip`을 Finder에서 풀고 **뉴스 모의매매.app**을 더블클릭한다. 앱은 Apple Silicon과 Intel의 macOS 13 이상을 대상으로 한다. 아래 표의 Node.js와 Python 3가 설치되어 있어야 하며, 실제 분석에는 Codex CLI 로그인, 시세 조회에는 토스 인증키가 필요하다. Finder에서 시작한 앱은 일반적인 Node.js 설치 위치인 `/opt/homebrew/bin`, `/usr/local/bin`과 시스템 경로에서 실행 도구를 찾는다.
@@ -203,6 +215,10 @@ npm run connection -- check
 | `report(order)` | 저장한 접수번호로 조회한 상태와 누적 체결값을 `{ orderId, status, shares, won }`으로 반환한다. 수량과 금액은 정수 문자열이다. |
 
 향후 토스 실주문을 연결할 때는 고객 주문 ID와 계좌를 연결하고, 접수번호 저장, 체결 내역의 누적 수량·대금 변환, 재시작 시 상세 조회를 구현해야 한다. 실제 잔고, 수수료와 원장 대조도 실거래 어댑터의 범위에 포함된다. [토스증권 공식 주문·체결 계약](https://openapi.tossinvest.com/openapi-docs/latest/openapi.json)
+
+### Homebrew 릴리스 갱신
+
+`npm run package:mac`으로 macOS ZIP을 만든 뒤 정확히 그 파일의 SHA-256을 `shasum -a 256 dist/news-paper-trading-mac.zip`으로 구한다. [Cask 정의](Casks/news-paper-trading.rb)의 버전과 SHA-256을 갱신하고, 동일한 ZIP을 `v<버전>` GitHub Release에 `news-paper-trading-mac.zip`으로 첨부한다.
 
 ### 보관 기간과 계좌 조회 명령
 
